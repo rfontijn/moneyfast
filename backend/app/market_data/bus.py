@@ -1,7 +1,8 @@
-"""In-process fan-out of normalized market-data events.
+"""In-process fan-out of events.
 
-Publishing never blocks a provider's receive loop: each subscriber has a
-bounded queue, and events for a full queue are dropped and counted.
+Publishing never blocks the publisher: each subscriber has a bounded queue,
+and events for a full queue are dropped and counted in ``dropped``, so a
+subscriber can detect that it missed events.
 """
 
 import asyncio
@@ -15,26 +16,26 @@ from app.market_data.events import MarketDataEvent
 logger = logging.getLogger(__name__)
 
 
-class MarketDataPublisher(Protocol):
-    def publish(self, event: MarketDataEvent) -> None: ...
+class Publisher[E](Protocol):
+    def publish(self, event: E, /) -> None: ...
 
 
-class MarketDataSubscription:
+class Subscription[E]:
     def __init__(self, name: str, max_queue_size: int) -> None:
         self.name = name
         self.dropped = 0
-        self._queue: asyncio.Queue[MarketDataEvent] = asyncio.Queue(maxsize=max_queue_size)
+        self._queue: asyncio.Queue[E] = asyncio.Queue(maxsize=max_queue_size)
 
-    async def get(self) -> MarketDataEvent:
+    async def get(self) -> E:
         return await self._queue.get()
 
-    def get_nowait(self) -> MarketDataEvent:
+    def get_nowait(self) -> E:
         return self._queue.get_nowait()
 
     def qsize(self) -> int:
         return self._queue.qsize()
 
-    def _offer(self, event: MarketDataEvent) -> bool:
+    def _offer(self, event: E) -> bool:
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
@@ -43,13 +44,13 @@ class MarketDataSubscription:
         return True
 
 
-class MarketDataEventBus:
+class EventBus[E]:
     def __init__(self, default_queue_size: int = 10_000) -> None:
         self._default_queue_size = default_queue_size
-        self._subscriptions: list[MarketDataSubscription] = []
+        self._subscriptions: list[Subscription[E]] = []
         self.published = 0
 
-    def publish(self, event: MarketDataEvent) -> None:
+    def publish(self, event: E) -> None:
         self.published += 1
         for subscription in tuple(self._subscriptions):
             if not subscription._offer(event):
@@ -64,21 +65,29 @@ class MarketDataEventBus:
                         },
                     )
 
-    def subscribe(self, name: str, max_queue_size: int | None = None) -> MarketDataSubscription:
-        subscription = MarketDataSubscription(name, max_queue_size or self._default_queue_size)
+    def subscribe(self, name: str, max_queue_size: int | None = None) -> Subscription[E]:
+        subscription = Subscription[E](name, max_queue_size or self._default_queue_size)
         self._subscriptions.append(subscription)
         return subscription
 
-    def unsubscribe(self, subscription: MarketDataSubscription) -> None:
+    def unsubscribe(self, subscription: Subscription[E]) -> None:
         if subscription in self._subscriptions:
             self._subscriptions.remove(subscription)
 
     @asynccontextmanager
     async def subscription(
         self, name: str, max_queue_size: int | None = None
-    ) -> AsyncIterator[MarketDataSubscription]:
+    ) -> AsyncIterator[Subscription[E]]:
         subscription = self.subscribe(name, max_queue_size)
         try:
             yield subscription
         finally:
             self.unsubscribe(subscription)
+
+
+class MarketDataEventBus(EventBus[MarketDataEvent]):
+    """Bus for normalized provider events."""
+
+
+MarketDataPublisher = Publisher[MarketDataEvent]
+MarketDataSubscription = Subscription[MarketDataEvent]

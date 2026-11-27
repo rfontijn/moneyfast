@@ -35,6 +35,9 @@ class JsonFormatter(logging.Formatter):
             "ws_request_id",
             "nonce",
             "expected_nonce",
+            "instrument_id",
+            "timeframe",
+            "open_time",
         ):
             if hasattr(record, name):
                 payload[name] = getattr(record, name)

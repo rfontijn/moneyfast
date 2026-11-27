@@ -9,8 +9,11 @@ from pydantic import Field, SecretStr, ValidationError, field_validator, model_v
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import URL
 
+from app.domain.market.timeframe import TimeFrame
+
 MarketDataChannelName = Literal["ticker", "trades", "order_book"]
 _BITVAVO_MARKET = re.compile(r"^[A-Z0-9]{1,20}-[A-Z0-9]{1,20}$")
+SUPPORTED_CANDLE_TIMEFRAMES = frozenset({TimeFrame.M1, TimeFrame.M5})
 
 
 class ConfigurationError(RuntimeError):
@@ -60,6 +63,13 @@ class Settings(BaseSettings):
     bitvavo_stale_after_seconds: float = Field(default=15, gt=0, le=3600)
     bitvavo_trades_stale_after_seconds: float = Field(default=300, gt=0, le=86400)
 
+    # Provider-independent OHLCV aggregation of public trades.
+    candle_aggregation_enabled: bool = False
+    candle_timeframes: Annotated[tuple[TimeFrame, ...], NoDecode] = (TimeFrame.M1, TimeFrame.M5)
+    candle_allowed_lateness_seconds: float = Field(default=5, ge=0, le=300)
+    candle_persistence_batch_size: int = Field(default=100, ge=1, le=1000)
+    candle_flush_interval_seconds: float = Field(default=5, gt=0, le=300)
+
     @property
     def database_url(self) -> URL:
         return URL.create(
@@ -71,10 +81,19 @@ class Settings(BaseSettings):
             database=self.database_name,
         )
 
-    @field_validator("bitvavo_markets", "bitvavo_channels", mode="before")
+    @field_validator("bitvavo_markets", "bitvavo_channels", "candle_timeframes", mode="before")
     @classmethod
     def _parse_csv(cls, value: object) -> object:
         return _split_csv(value)
+
+    @field_validator("candle_timeframes")
+    @classmethod
+    def _validate_timeframes(cls, value: tuple[TimeFrame, ...]) -> tuple[TimeFrame, ...]:
+        if not value:
+            raise ValueError("at least one timeframe is required")
+        if any(timeframe not in SUPPORTED_CANDLE_TIMEFRAMES for timeframe in value):
+            raise ValueError("only 1m and 5m candles are supported")
+        return tuple(sorted(set(value), key=lambda timeframe: timeframe.duration))
 
     @field_validator("bitvavo_markets")
     @classmethod
@@ -104,6 +123,12 @@ class Settings(BaseSettings):
             raise ValueError("BITVAVO_ORDER_BOOK_SNAPSHOT_DEPTH must be >= ORDER_BOOK_DEPTH")
         if self.bitvavo_reconnect_max_delay_seconds < self.bitvavo_reconnect_initial_delay_seconds:
             raise ValueError("BITVAVO_RECONNECT_MAX_DELAY_SECONDS must be >= the initial delay")
+        if (
+            self.candle_aggregation_enabled
+            and self.bitvavo_enabled
+            and "trades" not in self.bitvavo_channels
+        ):
+            raise ValueError("CANDLE_AGGREGATION_ENABLED requires the Bitvavo trades channel")
         return self
 
 

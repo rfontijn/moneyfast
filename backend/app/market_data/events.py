@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
-from app.domain.market import MarketTrade, OrderBook, Ticker
+from app.domain.market import DataSourceId, InstrumentId, MarketTrade, OrderBook, Ticker
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,4 +32,27 @@ class OrderBookUpdated:
     sequence: int | None = None
 
 
-MarketDataEvent = TickerReceived | TradeReceived | OrderBookUpdated
+class TradeStreamState(StrEnum):
+    LIVE = "live"
+    INTERRUPTED = "interrupted"
+
+
+@dataclass(frozen=True, slots=True)
+class TradeStreamStatusChanged:
+    """Completeness of a provider's trade stream for one instrument.
+
+    ``LIVE`` asserts that every trade executed from ``at`` onwards will be
+    published until the next ``INTERRUPTED``. ``INTERRUPTED`` means trades
+    from ``at`` onwards may be missing. A provider that lost a single trade
+    message publishes ``INTERRUPTED`` followed by ``LIVE`` at the same time.
+    ``at`` is the local receive clock (UTC).
+    """
+
+    instrument_id: InstrumentId
+    source: DataSourceId
+    state: TradeStreamState
+    at: datetime
+    reason: str | None = None
+
+
+MarketDataEvent = TickerReceived | TradeReceived | OrderBookUpdated | TradeStreamStatusChanged

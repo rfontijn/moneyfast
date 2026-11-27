@@ -13,7 +13,14 @@ import pytest_asyncio
 from app.domain.market import DataQualityStatus, Instrument, MarketType
 from app.market_data.backoff import BackoffPolicy
 from app.market_data.channels import MarketDataChannel
-from app.market_data.events import MarketDataEvent, OrderBookUpdated, TickerReceived, TradeReceived
+from app.market_data.events import (
+    MarketDataEvent,
+    OrderBookUpdated,
+    TickerReceived,
+    TradeReceived,
+    TradeStreamState,
+    TradeStreamStatusChanged,
+)
 from app.market_data.instrument_resolver import ResolvedMarkets
 from app.market_data.providers.bitvavo import BitvavoAdapterConfig, BitvavoMarketDataAdapter
 from app.market_data.status import (
@@ -468,6 +475,81 @@ async def test_invalid_and_unknown_messages_do_not_break_the_connection(
     assert status.diagnostics.unexpected_market_messages == 1
     assert h.market().diagnostics.invalid_messages == 2
     assert h.transport.attempts == 1
+
+
+# -- trade stream coverage ---------------------------------------------------------------
+
+
+def stream_states(h: Harness) -> list[tuple[TradeStreamState, str | None]]:
+    return [(e.state, e.reason) for e in h.recorder.of(TradeStreamStatusChanged)]
+
+
+async def test_trade_stream_is_live_after_subscription_and_interrupted_on_disconnect(
+    cleanup: list[Harness],
+) -> None:
+    first, second = FakeConnection(), FakeConnection()
+    h = Harness(FakeTransport(first, second))
+    cleanup.append(h)
+    await connect_and_sync(h, first)
+
+    (live,) = h.recorder.of(TradeStreamStatusChanged)
+    assert (live.instrument_id, live.source, live.at) == (BTC.id, "bitvavo", T0)
+    first.disconnect()
+    await eventually(lambda: len(second.sent) == 1)
+    second.push(subscribed("BTC-EUR"))
+    await eventually(lambda: h.market().subscription is SubscriptionState.SUBSCRIBED)
+
+    assert stream_states(h) == [
+        (TradeStreamState.LIVE, "subscribed"),
+        (TradeStreamState.INTERRUPTED, "connection_lost"),
+        (TradeStreamState.LIVE, "subscribed"),
+    ]
+
+
+async def test_stop_interrupts_the_trade_stream() -> None:
+    connection = FakeConnection()
+    h = Harness(FakeTransport(connection))
+    await connect_and_sync(h, connection)
+
+    await h.adapter.stop()
+
+    assert stream_states(h)[-1] == (TradeStreamState.INTERRUPTED, "connection_lost")
+
+
+async def test_lost_trade_messages_interrupt_coverage(cleanup: list[Harness]) -> None:
+    connection = FakeConnection()
+    h = Harness(FakeTransport(connection))
+    cleanup.append(h)
+    await connect_and_sync(h, connection)
+
+    connection.push(trade() | {"price": 56000.5})  # unparseable trade
+    connection.push(trade() | {"price": "-1"})  # parses, fails domain validation
+    connection.push("{not json")  # could have been a trade
+    connection.push(ticker() | {"data": [{"market": "BTC-EUR", "timestamp": T0_MS}]})
+    connection.push(trade("t-ok"))
+    await eventually(lambda: len(h.recorder.of(TradeReceived)) == 1)
+
+    blips = stream_states(h)[1:]
+    assert blips == [
+        (TradeStreamState.INTERRUPTED, "invalid_trade"),
+        (TradeStreamState.LIVE, "invalid_trade"),
+        (TradeStreamState.INTERRUPTED, "invalid_trade"),
+        (TradeStreamState.LIVE, "invalid_trade"),
+        (TradeStreamState.INTERRUPTED, "unreadable_message"),
+        (TradeStreamState.LIVE, "unreadable_message"),
+    ]  # the invalid ticker does not affect trade coverage
+
+
+async def test_no_trade_stream_events_without_trades_channel(cleanup: list[Harness]) -> None:
+    connection = FakeConnection()
+    h = Harness(FakeTransport(connection), channels=(MarketDataChannel.TICKER,))
+    cleanup.append(h)
+    await h.adapter.start()
+    await eventually(lambda: len(connection.sent_actions("subscribe")) == 1)
+    connection.push(subscribed("BTC-EUR", channels=("ticker24h",)))
+    await eventually(lambda: h.market().subscription is SubscriptionState.SUBSCRIBED)
+
+    assert h.recorder.of(TradeStreamStatusChanged) == []
 
 
 # -- order book ---------------------------------------------------------------------------

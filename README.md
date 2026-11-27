@@ -361,14 +361,97 @@ Limitations:
 - With a truncated snapshot, levels beyond the snapshot boundary are unknown.
   If removals leave fewer known levels than the publish depth, the book is
   treated as invalid and rebuilt.
-- There is no REST backfill, no persistence of streamed data, and no consumer of
-  the event bus yet.
+- There is no REST backfill and no persistence of streamed ticker, trade or
+  order-book data. Trades can be aggregated into candles (see below).
 
 Run the opt-in test against the public API manually, outside CI:
 
 ```shell
 BITVAVO_LIVE_TEST=1 python -m pytest tests/manual -m live -s
 ```
+
+## Candle aggregation
+
+`app.market_data.candles` builds OHLCV candles from the generic `TradeReceived`
+events. It has no provider-specific logic. It is disabled by default; to enable
+it, set the following (with the Bitvavo `trades` channel enabled):
+
+```dotenv
+CANDLE_AGGREGATION_ENABLED=true
+CANDLE_TIMEFRAMES=1m,5m              # only 1m and 5m are supported
+CANDLE_ALLOWED_LATENESS_SECONDS=5    # grace period after each interval
+CANDLE_PERSISTENCE_BATCH_SIZE=100
+CANDLE_FLUSH_INTERVAL_SECONDS=5
+```
+
+Intervals are aligned to UTC (`[12:30, 12:35)` for 5m, open time inclusive,
+close time exclusive). Open is the first and close the last trade ordered by
+`(exchange timestamp, trade id)`, never by arrival order. Volume is the exact
+`Decimal` sum of quantities. Trades are deduplicated by `(source, trade id)`;
+trades without an id are rejected.
+
+**Finalization.** An interval is finalized only when all of these hold:
+
+1. `close_time + allowed lateness` has passed on the backend clock,
+2. the trade stream was continuously live from before `open_time` until that
+   moment. Providers report this with `TradeStreamStatusChanged` (LIVE on
+   subscription; INTERRUPTED on disconnect, stop or a lost/unreadable trade
+   message). A dropped input event or an invalid trade also breaks coverage,
+   and
+3. the backend itself was running throughout. While started, the service records a
+   heartbeat every 0.5 s; if more than 3 s pass between observations (a
+   suspended host, paused container or blocked event loop), coverage of every
+   series restarts after the stall. Events received before the stall are still
+   applied first, but no interval overlapping it is finalized or reported as
+   `no_trades`, because a wall-clock jump is not evidence of observation.
+
+Silence alone never finalizes or discards anything. Finalized candles are
+published as `CandleFinalized` and persisted in batches (size or flush
+interval) with first-write-wins (`ON CONFLICT DO NOTHING`). Open candles are
+never persisted; `CandleUpdated` reports them on the in-process candle bus.
+
+**Gaps.** No synthetic candles are created. `CandleGapDetected` is published,
+and consecutive intervals are reported as one gap:
+
+- `no_trades`: covered, but no trades arrived. No row is written.
+- `incomplete`: coverage was missing for part of the interval. Any partial
+  candle is discarded. The detail is the reason, for example
+  `connection_lost`, `stream_not_live`, `coverage_started_after_open`,
+  `input_events_dropped` or `observation_stalled`.
+
+**Late trades** (arriving after an interval was decided) never change a
+candle. For a finalized or `no_trades` interval they publish
+`CandleCorrectionRequired`; for an `incomplete` interval they are only
+counted; beyond the retained history (1 hour) they are counted as
+unverifiable.
+
+**Persistence errors.** A row the database rejects (for example a missing
+instrument) is isolated and counted without losing the rest of the batch.
+Connection errors keep the candles and retry with backoff (1 to 60 seconds).
+Shutdown processes queued trades, decides due intervals and flushes; anything
+left unwritten is logged as `candles.unflushed_on_shutdown`.
+
+**Restart.** Open candles live only in memory. After a restart, the interval in
+progress is reported as `incomplete`, and intervals during downtime have no
+rows. Historical continuity is not claimed; a future REST backfill can feed
+the same aggregator.
+
+`GET /api/v1/market-data/status` includes a `candles` section (or `null` when
+disabled) with per-series stream state, coverage, data quality (`current`,
+`stale` when the stream is not live, `missing` after an incomplete interval),
+open candles, recent gaps and counters, observation stalls, plus writer
+statistics.
+
+Limitations:
+
+- A connected but silent feed cannot be distinguished from a quiet market, so
+  `no_trades` gaps may be false empties.
+- Coverage uses the backend clock while intervals use exchange timestamps;
+  clock skew beyond the grace period can misclassify trades as late.
+- Bitvavo trade ids are not chronological, so ordering trades with identical
+  timestamps is deterministic but arbitrary.
+- `trade_count` is in events and status only; the `ohlcv_candles` schema is
+  unchanged.
 
 ## Checks
 

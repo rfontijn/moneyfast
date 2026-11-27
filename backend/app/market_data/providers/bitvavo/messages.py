@@ -22,11 +22,18 @@ _MAX_ERROR_TEXT = 200
 
 
 class BitvavoMessageError(ValueError):
-    """A message could not be parsed; ``reason`` is safe to log (no payload)."""
+    """A message could not be parsed; ``reason`` is safe to log (no payload).
 
-    def __init__(self, reason: str) -> None:
+    ``event`` and ``market`` are set when the message was a JSON object whose
+    event type (and market) could still be read, so a lost trade message can
+    be attributed. Both are ``None`` for malformed JSON.
+    """
+
+    def __init__(self, reason: str, *, event: str | None = None, market: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.event = event
+        self.market = market
 
 
 def _parse_decimal(value: object) -> Decimal:
@@ -131,7 +138,7 @@ def _short(value: object) -> str | None:
 def _parse_error(raw: dict[str, Any]) -> ErrorMessage:
     code = raw.get("errorCode")
     if not isinstance(code, int) or isinstance(code, bool):
-        raise BitvavoMessageError("error message has an invalid errorCode")
+        raise BitvavoMessageError("error message has an invalid errorCode", event="error")
     text = raw.get("error")
     request_id = raw.get("requestId")
     return ErrorMessage(
@@ -151,8 +158,11 @@ def _validate[M: _Wire](model: type[M], raw: dict[str, Any]) -> M:
     except ValidationError as exc:
         # Report only field locations; never the offending input values.
         fields = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()})
+        event = raw.get("event")
         raise BitvavoMessageError(
-            f"invalid {model.__name__}: " + ", ".join(fields)[:_MAX_ERROR_TEXT]
+            f"invalid {model.__name__}: " + ", ".join(fields)[:_MAX_ERROR_TEXT],
+            event=_short(event) or "unknown",
+            market=_short(raw.get("market")),
         ) from None
 
 
@@ -185,6 +195,6 @@ def parse_message(text: str) -> BitvavoMessage:
     if action == "getBook" and "response" in raw:
         return _validate(BookSnapshotMessage, raw)
     if event == "error":
-        raise BitvavoMessageError("error event without errorCode")
+        raise BitvavoMessageError("error event without errorCode", event="error")
     kind = event if isinstance(event, str) else action if isinstance(action, str) else "unknown"
     return UnknownMessage(kind=kind[:64])

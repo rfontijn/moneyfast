@@ -30,7 +30,13 @@ from app.domain.market import (
 from app.market_data.backoff import BackoffPolicy, ExponentialBackoff
 from app.market_data.bus import MarketDataPublisher
 from app.market_data.channels import MarketDataChannel
-from app.market_data.events import OrderBookUpdated, TickerReceived, TradeReceived
+from app.market_data.events import (
+    OrderBookUpdated,
+    TickerReceived,
+    TradeReceived,
+    TradeStreamState,
+    TradeStreamStatusChanged,
+)
 from app.market_data.instrument_resolver import InstrumentResolver
 from app.market_data.providers.bitvavo.mapping import (
     SOURCE,
@@ -197,6 +203,7 @@ class BitvavoMarketDataAdapter:
         self._sleep = sleep
         self._random = random_fn
         self._channel_names = [n for c, n in _CHANNEL_NAMES.items() if c in config.channels]
+        self._trades_enabled = MarketDataChannel.TRADES in config.channels
         self._markets = {
             market: _MarketState(
                 market,
@@ -398,6 +405,34 @@ class BitvavoMarketDataAdapter:
             state.resync_at = None
             if state.subscription is SubscriptionState.SUBSCRIBED:
                 state.subscription = SubscriptionState.PENDING
+                self._publish_trade_stream(state, TradeStreamState.INTERRUPTED, "connection_lost")
+
+    def _publish_trade_stream(
+        self,
+        state: _MarketState,
+        stream_state: TradeStreamState,
+        reason: str,
+        at: datetime | None = None,
+    ) -> None:
+        if not self._trades_enabled or state.instrument is None:
+            return
+        self._publisher.publish(
+            TradeStreamStatusChanged(
+                instrument_id=state.instrument.id,
+                source=SOURCE,
+                state=stream_state,
+                at=self._clock() if at is None else at,
+                reason=reason,
+            )
+        )
+
+    def _trade_data_lost(self, states: list[_MarketState], reason: str) -> None:
+        """Tell consumers that a trade message was lost; the stream itself continues."""
+        now = self._clock()
+        for state in states:
+            if state.subscription is SubscriptionState.SUBSCRIBED:
+                self._publish_trade_stream(state, TradeStreamState.INTERRUPTED, reason, now)
+                self._publish_trade_stream(state, TradeStreamState.LIVE, reason, now)
 
     # -- subscriptions -----------------------------------------------------------
 
@@ -451,6 +486,7 @@ class BitvavoMarketDataAdapter:
                 "Subscribed to Bitvavo market",
                 extra={"event": "market_data.subscribed", "provider": SOURCE, "market": market},
             )
+            self._publish_trade_stream(state, TradeStreamState.LIVE, "subscribed")
             if state.book is not None:
                 state.resync_at = max(self._monotonic(), state.resync_not_before)
         else:
@@ -572,6 +608,13 @@ class BitvavoMarketDataAdapter:
                     "count": self._invalid_messages,
                 },
             )
+            if exc.event is None:
+                # Unreadable message: it may have been a trade for any market.
+                self._trade_data_lost(list(self._markets.values()), "unreadable_message")
+            elif exc.event == "trade":
+                known = self._markets.get(exc.market or "")
+                lost = [known] if known is not None else list(self._markets.values())
+                self._trade_data_lost(lost, "invalid_trade")
             return
         match message:
             case Ticker24hMessage():
@@ -697,6 +740,7 @@ class BitvavoMarketDataAdapter:
             trade = to_trade(message, state.instrument_id)
         except ValidationError as exc:
             self._invalid(state, channel, _validation_fields(exc))
+            self._trade_data_lost([state], "invalid_trade")
             return
         state.trade_ids[message.id] = None
         if len(state.trade_ids) > _TRADE_ID_CACHE_SIZE:

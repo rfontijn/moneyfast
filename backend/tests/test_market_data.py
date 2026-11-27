@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import ConfigurationError, Settings, load_settings
-from app.domain.market import Instrument, MarketTrade, MarketType, TradeSide
+from app.domain.market import Instrument, MarketTrade, MarketType, TimeFrame, TradeSide
 from app.market_data.backoff import BackoffPolicy, ExponentialBackoff
 from app.market_data.bus import MarketDataEventBus
 from app.market_data.channels import MarketDataChannel
@@ -61,6 +61,15 @@ def test_market_data_is_disabled_by_default(environment: None) -> None:
     assert settings.bitvavo_enabled is False
     assert settings.bitvavo_ws_url == "wss://ws.bitvavo.com/v2/"
     assert settings.bitvavo_channels == {"ticker", "trades", "order_book"}
+    assert settings.candle_aggregation_enabled is False
+
+
+def test_candle_timeframes_are_parsed_from_csv(
+    environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CANDLE_TIMEFRAMES", " 5m,1m,5m ")
+
+    assert load_settings().candle_timeframes == (TimeFrame.M1, TimeFrame.M5)
 
 
 def test_markets_and_channels_are_parsed_from_csv(
@@ -96,6 +105,18 @@ def test_markets_and_channels_are_parsed_from_csv(
                 "BITVAVO_RECONNECT_MAX_DELAY_SECONDS": "5",
             },
             "MAX_DELAY",
+        ),
+        ({"CANDLE_TIMEFRAMES": "1m,15m"}, "CANDLE_TIMEFRAMES"),
+        ({"CANDLE_TIMEFRAMES": ""}, "CANDLE_TIMEFRAMES"),
+        ({"CANDLE_ALLOWED_LATENESS_SECONDS": "-1"}, "CANDLE_ALLOWED_LATENESS_SECONDS"),
+        (
+            {
+                "CANDLE_AGGREGATION_ENABLED": "true",
+                "BITVAVO_ENABLED": "true",
+                "BITVAVO_MARKETS": "BTC-EUR",
+                "BITVAVO_CHANNELS": "ticker",
+            },
+            "trades channel",
         ),
     ],
 )
@@ -250,6 +271,24 @@ def test_service_factory_creates_bitvavo_adapter_only_when_enabled(settings: Set
     (provider,) = enabled.providers
     assert isinstance(provider, BitvavoMarketDataAdapter)
     assert provider.state is ConnectionState.STOPPED
+    assert disabled.candles is None and enabled.candles is None
+
+
+@pytest.mark.asyncio
+async def test_service_factory_creates_candle_aggregation_when_enabled(settings: Settings) -> None:
+    service = create_market_data_service(
+        settings.model_copy(update={"candle_aggregation_enabled": True}), MagicMock()
+    )
+
+    assert service.candles is not None
+    await service.start()
+    status = service.candle_status()
+    await service.stop()
+
+    assert status is not None
+    assert status.timeframes == (TimeFrame.M1, TimeFrame.M5)
+    assert status.series == ()
+    assert status.persistence.pending == 0
 
 
 @pytest.fixture
@@ -267,7 +306,7 @@ async def test_status_endpoint_without_providers(client: AsyncClient) -> None:
     response = await client.get("/api/v1/market-data/status")
 
     assert response.status_code == 200
-    assert response.json() == {"providers": []}
+    assert response.json() == {"providers": [], "candles": None}
 
 
 @pytest.mark.asyncio

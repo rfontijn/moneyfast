@@ -2,12 +2,15 @@
 
 import logging
 from collections.abc import Sequence
+from datetime import timedelta
 
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.market_data.bus import MarketDataEventBus
+from app.market_data.candles.service import CandleAggregationService
+from app.market_data.candles.status import CandleAggregationStatus
 from app.market_data.provider import MarketDataProvider
 from app.market_data.status import ProviderStatus
 
@@ -15,15 +18,24 @@ logger = logging.getLogger(__name__)
 
 
 class MarketDataService:
-    def __init__(self, bus: MarketDataEventBus, providers: Sequence[MarketDataProvider]) -> None:
+    def __init__(
+        self,
+        bus: MarketDataEventBus,
+        providers: Sequence[MarketDataProvider],
+        candles: CandleAggregationService | None = None,
+    ) -> None:
         self.bus = bus
         self._providers = tuple(providers)
+        self.candles = candles
 
     @property
     def providers(self) -> tuple[MarketDataProvider, ...]:
         return self._providers
 
     async def start(self) -> None:
+        # Consumers subscribe before providers publish, so no early trade is missed.
+        if self.candles is not None:
+            await self.candles.start()
         for provider in self._providers:
             await provider.start()
 
@@ -40,9 +52,21 @@ class MarketDataService:
                         "error_type": type(exc).__name__,
                     },
                 )
+        # Stopped last: it then sees the providers' final interruption events.
+        if self.candles is not None:
+            try:
+                await self.candles.stop()
+            except Exception as exc:
+                logger.error(
+                    "Candle aggregation failed to stop cleanly",
+                    extra={"event": "candles.stop_failed", "error_type": type(exc).__name__},
+                )
 
     def statuses(self) -> tuple[ProviderStatus, ...]:
         return tuple(provider.status() for provider in self._providers)
+
+    def candle_status(self) -> CandleAggregationStatus | None:
+        return None if self.candles is None else self.candles.status()
 
 
 def create_market_data_service(
@@ -54,7 +78,24 @@ def create_market_data_service(
         from app.market_data.providers.bitvavo import create_bitvavo_adapter
 
         providers.append(create_bitvavo_adapter(settings, session_factory, bus))
-    return MarketDataService(bus, providers)
+    candles = None
+    if settings.candle_aggregation_enabled:
+        from app.market_data.candles.aggregator import CandleAggregator
+        from app.market_data.candles.writer import CandleWriter, SqlCandleStore
+
+        candles = CandleAggregationService(
+            bus,
+            CandleAggregator(
+                settings.candle_timeframes,
+                timedelta(seconds=settings.candle_allowed_lateness_seconds),
+            ),
+            CandleWriter(
+                SqlCandleStore(session_factory),
+                batch_size=settings.candle_persistence_batch_size,
+                flush_interval=timedelta(seconds=settings.candle_flush_interval_seconds),
+            ),
+        )
+    return MarketDataService(bus, providers, candles)
 
 
 def get_market_data_service(request: Request) -> MarketDataService:

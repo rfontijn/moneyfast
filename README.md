@@ -453,6 +453,44 @@ Limitations:
 - `trade_count` is in events and status only; the `ohlcv_candles` schema is
   unchanged.
 
+## Historical candles API
+
+`GET /api/v1/market-data/candles` returns persisted OHLCV candles. It is
+read-only and provider-independent, and it does no backfilling.
+
+```powershell
+curl.exe "http://localhost:8000/api/v1/market-data/candles?instrument_id=<uuid>&timeframe=1m&from=2026-01-05T10:00:00Z&to=2026-01-05T11:00:00Z&limit=100"
+```
+
+| Parameter | Rules |
+| --- | --- |
+| `instrument_id` | Required UUID; unknown instruments return `404`. |
+| `timeframe` | Required: `1m` or `5m`. |
+| `from` | Required ISO 8601 timestamp with offset; inclusive. |
+| `to` | Required ISO 8601 timestamp with offset; exclusive; later than `from`. |
+| `limit` | Optional, `1`–`1000`, default `500`. |
+| `source` | Optional data source, for example `bitvavo`. |
+
+- A candle matches when `from <= open_time < to`.
+- Timestamps are normalized to UTC.
+- A range may span at most 10,080 intervals: 7 days of `1m` or 35 days of `5m`.
+- Results are ordered by ascending `open_time`.
+- Only finalized candles are stored, so open intervals are never returned.
+  Gaps stay gaps: no synthetic or zero-volume candles are added.
+- Prices and volumes are exact decimals serialized as JSON strings.
+- If `source` is omitted and the range holds candles from more than one
+  source, the API returns `409` with the sources found.
+- Naive timestamps, unsupported timeframes and out-of-bounds values return
+  `422`.
+- An empty range returns `200` with `count: 0` and an empty `candles` list.
+
+The response contains `instrument_id`, `timeframe`, `from`, `to`, `source`,
+`count`, `has_more`, `next_from` and `candles`. Each candle has `open_time`,
+`close_time`, `open`, `high`, `low`, `close`, `volume` and `source`. When
+`has_more` is true, pass `next_from` as the next `from` to get the next page.
+`trade_count` is not returned because it is not persisted. The query uses the
+existing unique index on `(instrument_id, timeframe, open_time, source)`.
+
 ## Checks
 
 From the repository root:

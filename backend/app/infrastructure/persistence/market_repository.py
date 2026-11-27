@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -170,3 +170,65 @@ class CandleRepository:
             .order_by(OHLCVCandleRecord.open_time)
         )
         return [_to_candle(record) for record in records]
+
+    async def list_page(
+        self,
+        instrument_id: InstrumentId,
+        timeframe: TimeFrame,
+        start: datetime,
+        end: datetime,
+        limit: int,
+        source: str | None = None,
+    ) -> list[OHLCVCandle]:
+        """Return at most ``limit`` candles with ``start <= open_time < end``.
+
+        Rows are ordered by ``open_time`` and then ``source``; without ``source``
+        every source is included. Only the requested rows are fetched.
+        """
+        _require_aware(start, end)
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        statement = (
+            select(OHLCVCandleRecord)
+            .where(*_range_filter(instrument_id, timeframe, start, end))
+            .order_by(OHLCVCandleRecord.open_time, OHLCVCandleRecord.source)
+            .limit(limit)
+        )
+        if source is not None:
+            statement = statement.where(OHLCVCandleRecord.source == source)
+        return [_to_candle(record) for record in await self._session.scalars(statement)]
+
+    async def list_sources(
+        self,
+        instrument_id: InstrumentId,
+        timeframe: TimeFrame,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[str]:
+        """Return up to ``limit`` distinct sources with candles in the range, sorted."""
+        _require_aware(start, end)
+        statement = (
+            select(OHLCVCandleRecord.source)
+            .where(*_range_filter(instrument_id, timeframe, start, end))
+            .distinct()
+            .order_by(OHLCVCandleRecord.source)
+            .limit(limit)
+        )
+        return list(await self._session.scalars(statement))
+
+
+def _require_aware(start: datetime, end: datetime) -> None:
+    if start.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("start and end must be timezone-aware")
+
+
+def _range_filter(
+    instrument_id: InstrumentId, timeframe: TimeFrame, start: datetime, end: datetime
+) -> tuple[ColumnElement[bool], ...]:
+    return (
+        OHLCVCandleRecord.instrument_id == instrument_id,
+        OHLCVCandleRecord.timeframe == timeframe.value,
+        OHLCVCandleRecord.open_time >= start,
+        OHLCVCandleRecord.open_time < end,
+    )

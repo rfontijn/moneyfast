@@ -17,8 +17,10 @@ exchange connection is implemented.
 
 The frontend uses a typed server-side client to check backend health and
 renders a status dashboard. The backend uses SQLAlchemy and an async PostgreSQL
-driver with request-scoped sessions. Alembic is configured without business
-tables or initial revisions. Market-data providers and trading persistence will
+driver with request-scoped sessions. Provider-independent market domain models
+live in `backend/app/domain/market`; their persistence (instruments, provider
+mappings and finalized candles) lives in `backend/app/infrastructure/persistence`
+with Alembic revision `0001`. Market-data providers and trading persistence will
 be added when needed.
 
 ## Docker development
@@ -257,9 +259,37 @@ docker compose exec -T backend python -m alembic current
 ```
 
 Rebuild runtime images after adding revisions. Migrations are an explicit
-operation, not performed automatically during API startup. No initial revision
-is necessary while there are no application tables; Alembic may create its
-version-management table when commands are run.
+operation, not performed automatically during API startup. Revision `0001`
+creates `instruments`, `instrument_provider_mappings` and `ohlcv_candles`.
+
+## Market domain
+
+`app.domain.market` contains immutable, strictly validated Pydantic models that
+do not depend on any provider:
+
+- `Instrument` has a stable internal UUID (`InstrumentId`), symbol, base and
+  quote asset, `MarketType` (`crypto_spot`, `stock`) and active flag.
+  `ProviderInstrumentMapping` links a `(source, external_id)` pair to an
+  instrument, so provider identifiers never leak into the instrument identity.
+- `OHLCVCandle`, `Ticker`, `OrderBook` and `MarketTrade` reference an
+  instrument by `InstrumentId` and carry a `DataSourceId` such as `bitvavo`.
+- `TimeFrame` is a typed enum (`1m` to `1d`) with duration and UTC interval
+  helpers. Candle `close_time` is the exclusive interval end.
+- `DataQuality` and `assess_freshness` classify data as current, stale,
+  missing or invalid.
+
+All prices, quantities and volumes are `Decimal`; floats, ints, NaN and
+infinity are rejected. Datetimes must be timezone-aware and are normalized to
+UTC. Models use strict mode, so provider adapters must convert raw payloads
+(string prices, epoch-millisecond timestamps, provider interval codes) into
+`Decimal`, `datetime`, `TimeFrame` and `InstrumentId` values before
+constructing models. Raw payloads stay in the adapter.
+
+Only finalized candles are persisted. Columns are `NUMERIC(38, 18)` and the
+repository rejects values that would be rounded instead of storing them
+silently. Duplicate candles for the same instrument, timeframe, open time and
+source are ignored, so the first write wins. Tickers, order books and trades are
+not stored yet.
 
 ## Checks
 
@@ -279,8 +309,15 @@ With the backend virtual environment activated, from `backend`:
 ```shell
 python -m ruff format --check .
 python -m ruff check .
-python -m mypy app migrations
+python -m mypy app migrations tests
 python -m pytest
 ```
 
-GitHub Actions runs the same checks on pushes and pull requests.
+Database persistence tests are skipped unless `TEST_DATABASE_URL` points at a
+disposable PostgreSQL database, for example
+`postgresql+asyncpg://user:password@127.0.0.1:5432/scalpai_test`. Each test
+uses its own temporary schema and drops it afterwards.
+
+GitHub Actions runs the same checks on pushes and pull requests. The backend job
+starts a throwaway PostgreSQL service, runs the database tests and verifies
+that migrations upgrade, downgrade and match the models.

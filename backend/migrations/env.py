@@ -3,6 +3,7 @@ import asyncio
 from alembic import context
 from sqlalchemy.engine import Connection
 
+import app.infrastructure.persistence  # noqa: F401  # registers tables on Base.metadata
 from app.core.config import load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Base, Database

@@ -8,5 +8,6 @@ python -m alembic check
 
 Import new model modules in env.py so Base.metadata includes them.
 Review generated upgrade and downgrade operations before applying them.
-No initial revision is needed while Base.metadata has no application tables.
+Revision 0001 creates the market-data tables (instruments,
+instrument_provider_mappings, ohlcv_candles).
 Generate revisions on the host; the Docker development mount is read-only.

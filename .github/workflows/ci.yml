@@ -13,6 +13,28 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # Throwaway credentials for the ephemeral CI database only.
+          POSTGRES_DB: scalpai_ci
+          POSTGRES_USER: scalpai_ci
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scalpai_ci -d scalpai_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_HOST: localhost
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: scalpai_ci
+      DATABASE_USER: scalpai_ci
+      DATABASE_PASSWORD: ci-only-not-a-secret
+      TEST_DATABASE_URL: postgresql+asyncpg://scalpai_ci:ci-only-not-a-secret@localhost:5432/scalpai_ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,9 +47,15 @@ jobs:
       - name: Lint
         run: python -m ruff check .
       - name: Type check
-        run: python -m mypy app migrations
+        run: python -m mypy app migrations tests
       - name: Test
         run: python -m pytest
+      - name: Verify migrations
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python -m alembic downgrade base
+          python -m alembic upgrade head
 
   frontend:
     runs-on: ubuntu-latest

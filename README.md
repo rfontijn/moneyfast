@@ -491,6 +491,84 @@ The response contains `instrument_id`, `timeframe`, `from`, `to`, `source`,
 `trade_count` is not returned because it is not persisted. The query uses the
 existing unique index on `(instrument_id, timeframe, open_time, source)`.
 
+## Technical indicators
+
+`app/indicators` calculates indicators from finalized candles. It is a library
+only: there is no API endpoint, nothing is persisted or cached, and it produces
+no signals.
+
+| Indicator | Settings | Convention |
+| --- | --- | --- |
+| EMA | 9, 20, 50 | Seeded with the SMA of the first `n` closes, then `alpha = 2 / (n + 1)`. |
+| RSI | 14 | Wilder smoothing of gains and losses; `50` when both averages are zero. |
+| MACD | 12, 26, 9 | Independently seeded EMAs; the signal is an EMA of the MACD line. |
+| ATR | 14 | Wilder smoothing of the true range. |
+| Bollinger Bands | 20, 2 | SMA middle band ± 2 population standard deviations. |
+| Volume SMA | 20 | Arithmetic mean of the volume. |
+
+- The pure library (`settings`, `models`, `calculators`, `engine`) has no
+  FastAPI, database or provider dependencies. `compute_snapshots()` returns one
+  `IndicatorSnapshot` per candle.
+- All arithmetic uses `Decimal` with a local context: 34 significant digits,
+  `ROUND_HALF_EVEN`. Inputs are not rounded and results are not rounded further.
+- Candles are sorted by `open_time`. Open (non-finalized) candles, duplicates,
+  mixed series and misaligned candles raise `IndicatorInputError`; nothing is
+  skipped silently.
+- An indicator without enough history is `None`, never zero. With the defaults,
+  every value is available from the 50th contiguous candle.
+- Missing intervals are not filled. Each gap is reported as a `CandleGap`, and
+  every indicator restarts its warm-up from the first candle after the gap,
+  which has `gap_before = true`.
+- A snapshot uses only its own candle and earlier candles, so there is no
+  look-ahead.
+
+`compute_indicators()` in `app.indicators.service` is the read-only service. It
+reads candles only through `query_candles()`, with the same parameter rules as
+the candles API. Before the requested range it also loads up to 250 intervals of
+warm-up history. Snapshots are returned for the requested candles only, and
+`metadata` records the effective calculation start and warm-up candle count.
+
+The bounded warm-up has a consequence. EMA, MACD, RSI and ATR are recursive, so
+the same candle can get slightly different values when it is calculated from a
+different start position. This includes different `from` values, successive
+`next_from` pages, and backtesting versus live calculation whose histories
+differ. Bollinger Bands and the Volume SMA only depend on their window and are
+identical.
+
+Two start positions are recorded:
+
+- `metadata.calculation_start` is the first candle fed to the engine for the
+  whole request (the start of the warm-up history).
+- `segment_start` in each snapshot is the first candle of the contiguous run
+  that the snapshot's values were calculated from. It equals
+  `calculation_start` unless a gap occurred in between.
+
+A gap resets every indicator, so values only depend on the candles since
+`segment_start`. Two calculations with the same `segment_start` for a candle
+give identical values for it, even when their `calculation_start` differs: for
+example, two requests whose warm-up windows both contain the same gap become
+identical from the first candle after that gap. Without a shared gap, different
+`calculation_start` values lead to different `segment_start` values, and
+recursive indicators can differ.
+
+The tests accept these differences up to fixed thresholds, where `R` is the
+price range `max(high) − min(low)` over the full calculation history of both
+compared runs:
+
+| Indicators | Threshold |
+| --- | --- |
+| EMA, MACD, ATR | `max(1e-4 × R, 1e-24 × max close)` |
+| RSI | 0.001 points |
+| Bollinger Bands, Volume SMA | Exact |
+
+These are empirical MVP acceptance thresholds for the default settings, not
+mathematically guaranteed maximum deviations. The EMA 50 difference decays by
+`49/51` per candle from its seed, which still leaves roughly `3e-4` of the
+seed difference after the 250-interval warm-up. Adversarial tests show that a
+price regime change just before the shorter warm-up window uses a large part
+of the limit, exceeds it when `R` is measured on the compared candles only, and
+exceeds it with a slower EMA setting.
+
 ## Checks
 
 From the repository root:

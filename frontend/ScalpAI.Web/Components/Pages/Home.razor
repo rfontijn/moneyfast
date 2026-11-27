@@ -1,0 +1,170 @@
+@page "/"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IAsyncDisposable
+@using Microsoft.Extensions.Options
+@using ScalpAI.Web.Configuration
+@using ScalpAI.Web.Models
+@using ScalpAI.Web.Realtime
+@using ScalpAI.Web.Services
+@inject DashboardService Dashboard
+@inject IRealtimeUpdateSubscriber RealtimeSubscriber
+@inject IRealtimeUpdatePublisher RealtimePublisher
+@inject IOptions<RealtimeOptions> RealtimeOptions
+@inject TimeProvider TimeProvider
+@inject ILogger<Home> Logger
+
+<PageTitle>ScalpAI - Dashboard</PageTitle>
+
+<h1>Dashboard</h1>
+
+<section class="overall" aria-live="polite">
+    @if (_status is null)
+    {
+        <p class="overall-loading">Checking system status...</p>
+    }
+    else if (_status.IsHealthy)
+    {
+        <p class="overall-healthy">All systems operational.</p>
+    }
+    else
+    {
+        <p class="overall-unavailable">Some services are unavailable. Status is retried automatically.</p>
+    }
+</section>
+
+<section class="cards">
+    <article class="card">
+        <h2>Backend connection</h2>
+        <StatusBadge State="_status?.Backend.State" />
+        <p class="detail">@(_status?.Backend.Detail ?? "Checking...")</p>
+    </article>
+    <article class="card">
+        <h2>Database readiness</h2>
+        <StatusBadge State="_status?.Database.State" />
+        <p class="detail">@(_status?.Database.Detail ?? "Checking...")</p>
+    </article>
+    <article class="card">
+        <h2>Environment</h2>
+        <p class="value">@(_status?.Environment ?? "-")</p>
+        <p class="detail">Frontend host environment</p>
+    </article>
+    <article class="card">
+        <h2>Last successful health check</h2>
+        <p class="value">@FormatTimestamp(_status?.LastSuccessfulCheckAt)</p>
+        <p class="detail">Last checked: @FormatTimestamp(_status?.CheckedAt)</p>
+    </article>
+</section>
+
+<button class="action" type="button" @onclick="RefreshAsync" disabled="@_refreshing">
+    @(_refreshing ? "Checking..." : "Refresh status")
+</button>
+
+<section class="realtime">
+    <h2>Realtime updates</h2>
+    @if (_lastUpdate is null)
+    {
+        <p class="detail">No realtime updates received yet.</p>
+    }
+    else
+    {
+        <p class="realtime-update">
+            <strong>@_lastUpdate.Type</strong> from @_lastUpdate.Source at @FormatTimestamp(_lastUpdate.OccurredAt):
+            @_lastUpdate.Message
+        </p>
+        <p class="detail">Updates received: @_updateCount</p>
+    }
+    @if (RealtimeOptions.Value.EnableTestEvents)
+    {
+        <button class="action" type="button" @onclick="SendTestEventAsync">Send test event</button>
+    }
+</section>
+
+@code {
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(15);
+
+    private readonly CancellationTokenSource _disposal = new();
+    private SystemStatusSnapshot? _status;
+    private RealtimeUpdate? _lastUpdate;
+    private int _updateCount;
+    private bool _refreshing;
+    private IDisposable? _subscription;
+    private Task? _refreshLoop;
+
+    protected override void OnInitialized()
+    {
+        _subscription = RealtimeSubscriber.Subscribe(update => InvokeAsync(() =>
+        {
+            _lastUpdate = update;
+            _updateCount++;
+            StateHasChanged();
+        }));
+        _refreshLoop = RunRefreshLoopAsync(_disposal.Token);
+    }
+
+    private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(RefreshInterval, TimeProvider);
+        try
+        {
+            do
+            {
+                await InvokeAsync(RefreshAsync);
+            }
+            while (await timer.WaitForNextTickAsync(cancellationToken));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_refreshing || _disposal.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _refreshing = true;
+        StateHasChanged();
+        try
+        {
+            _status = await Dashboard.GetSystemStatusAsync(_disposal.Token);
+        }
+        catch (OperationCanceledException) when (_disposal.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task SendTestEventAsync()
+    {
+        try
+        {
+            await RealtimePublisher.PublishAsync(RealtimeEndpoints.CreateTestEvent(TimeProvider, "dashboard"), _disposal.Token);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogWarning("Publishing the realtime test event failed ({ErrorType})", exception.GetType().Name);
+        }
+    }
+
+    private static string FormatTimestamp(DateTimeOffset? value) =>
+        value?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", System.Globalization.CultureInfo.InvariantCulture) ?? "Never";
+
+    public async ValueTask DisposeAsync()
+    {
+        _subscription?.Dispose();
+        await _disposal.CancelAsync();
+        if (_refreshLoop is not null)
+        {
+            await _refreshLoop;
+        }
+        _disposal.Dispose();
+    }
+}

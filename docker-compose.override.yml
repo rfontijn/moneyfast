@@ -1,0 +1,35 @@
+services:
+  backend:
+    build:
+      target: development
+    environment:
+      APP_ENVIRONMENT: Development
+    volumes:
+      - type: bind
+        source: ./backend/app
+        target: /app/app
+        read_only: true
+      - type: bind
+        source: ./backend/migrations
+        target: /app/migrations
+        read_only: true
+      - type: bind
+        source: ./backend/alembic.ini
+        target: /app/alembic.ini
+        read_only: true
+
+  frontend:
+    build:
+      target: development
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+    volumes:
+      - type: bind
+        source: ./frontend/ScalpAI.Web
+        target: /src/frontend/ScalpAI.Web
+      - frontend-bin:/src/frontend/ScalpAI.Web/bin
+      - frontend-obj:/src/frontend/ScalpAI.Web/obj
+
+volumes:
+  frontend-bin:
+  frontend-obj:

@@ -1,0 +1,12 @@
+The API and Alembic use the same environment-based Pydantic Settings.
+Run commands from backend with DATABASE_* configuration set.
+
+python -m alembic current
+python -m alembic revision --autogenerate -m "describe the schema change"
+python -m alembic upgrade head
+python -m alembic check
+
+Import new model modules in env.py so Base.metadata includes them.
+Review generated upgrade and downgrade operations before applying them.
+No initial revision is needed while Base.metadata has no application tables.
+Generate revisions on the host; the Docker development mount is read-only.

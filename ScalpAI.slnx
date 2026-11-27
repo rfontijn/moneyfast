@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/frontend/">
+    <Project Path="frontend/ScalpAI.Web.Tests/ScalpAI.Web.Tests.csproj" />
+    <Project Path="frontend/ScalpAI.Web/ScalpAI.Web.csproj" />
+  </Folder>
+</Solution>

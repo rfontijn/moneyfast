@@ -1,0 +1,24 @@
+@using ScalpAI.Web.Models
+
+<span class="status-badge @CssClass" role="status">@Label</span>
+
+@code {
+    [Parameter]
+    public ComponentState? State { get; set; }
+
+    private string CssClass => State switch
+    {
+        ComponentState.Healthy => "status-healthy",
+        ComponentState.Unavailable => "status-unavailable",
+        ComponentState.Unknown => "status-unknown",
+        _ => "status-loading",
+    };
+
+    private string Label => State switch
+    {
+        ComponentState.Healthy => "Healthy",
+        ComponentState.Unavailable => "Unavailable",
+        ComponentState.Unknown => "Unknown",
+        _ => "Loading",
+    };
+}

@@ -5,9 +5,10 @@ Each test uses a temporary schema that is dropped afterwards.
 
 import os
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -27,6 +28,7 @@ from app.domain.market import (
 from app.infrastructure.database import Base
 from app.infrastructure.persistence import CandleRepository, InstrumentRepository
 from app.infrastructure.persistence.market_records import exact_numeric
+from app.market_data.instrument_resolver import RepositoryInstrumentResolver
 
 INSTRUMENT_ID = InstrumentId(UUID("00000000-0000-4000-8000-000000000001"))
 OPEN_TIME = datetime(2026, 1, 5, 10, 0, tzinfo=UTC)
@@ -138,6 +140,29 @@ class TestInstrumentPersistence:
         )
         assert await repository.get_by_provider_id("test-source", "btc_eur") == instrument
         assert await repository.get_by_provider_id("other-source", "btc_eur") is None
+
+    async def test_market_data_resolver_uses_explicit_mappings_only(
+        self, session: AsyncSession, instrument: Instrument
+    ) -> None:
+        repository = InstrumentRepository(session)
+        await repository.add_provider_mapping(
+            ProviderInstrumentMapping(
+                instrument_id=instrument.id, source="bitvavo", external_id="ETH-EUR"
+            )
+        )
+
+        @asynccontextmanager
+        async def shared_session() -> AsyncIterator[AsyncSession]:
+            yield session
+
+        factory = cast(async_sessionmaker[AsyncSession], shared_session)
+        resolved = await RepositoryInstrumentResolver(factory).resolve(
+            "bitvavo", ("ETH-EUR", "BTC-EUR")
+        )
+
+        assert resolved.instruments == {"ETH-EUR": instrument}
+        # The instrument's symbol is BTC-EUR, but without a mapping it must not match.
+        assert resolved.unknown == ("BTC-EUR",)
 
 
 @pytest.mark.asyncio

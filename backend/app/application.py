@@ -12,6 +12,7 @@ from app.api.v1.router import router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Database
+from app.market_data.service import create_market_data_service
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +25,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         database = Database(settings)
         app.state.database = database
+        market_data = create_market_data_service(settings, database.session_factory)
+        app.state.market_data = market_data
         logger.info(
             "Application started",
             extra={"event": "application_started", "environment": settings.app_environment},
         )
         try:
+            # Providers connect in the background; startup never waits for an exchange.
+            await market_data.start()
             yield
         finally:
+            await market_data.stop()
+            del app.state.market_data
             await database.dispose()
             del app.state.database
             logger.info("Application stopped", extra={"event": "application_stopped"})

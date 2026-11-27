@@ -31,6 +31,10 @@ services:
       DATABASE_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
       DATABASE_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      # Public market data only: no exchange credentials are used or accepted.
+      BITVAVO_ENABLED: ${BITVAVO_ENABLED:-false}
+      BITVAVO_MARKETS: ${BITVAVO_MARKETS:-}
+      BITVAVO_CHANNELS: ${BITVAVO_CHANNELS:-ticker,trades,order_book}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:

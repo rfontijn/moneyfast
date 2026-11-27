@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2,<3",
     "sqlalchemy[asyncio]>=2,<3",
     "uvicorn>=0.30,<1",
+    "websockets>=17,<18",
 ]
 
 [project.optional-dependencies]
@@ -44,4 +45,7 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "live: connects to a real public market-data service; skipped unless explicitly enabled",
+]
 asyncio_default_fixture_loop_scope = "function"

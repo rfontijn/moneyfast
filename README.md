@@ -291,6 +291,85 @@ silently. Duplicate candles for the same instrument, timeframe, open time and
 source are ignored, so the first write wins. Tickers, order books and trades are
 not stored yet.
 
+## Bitvavo market data
+
+`app.market_data` streams public Bitvavo market data over the standard
+WebSocket API (`wss://ws.bitvavo.com/v2/`). It needs no API key and never
+uses authenticated channels. It normalizes messages into the generic domain
+models and publishes `TickerReceived`, `TradeReceived` and `OrderBookUpdated`
+events on an in-process event bus. It does not persist data, calculate
+indicators or make trading decisions.
+
+The adapter is disabled by default, and the backend starts normally without it.
+To enable it, set these in `.env` and restart the backend:
+
+```dotenv
+BITVAVO_ENABLED=true
+BITVAVO_MARKETS=BTC-EUR,ETH-EUR
+BITVAVO_CHANNELS=ticker,trades,order_book
+```
+
+Every market must have an instrument and a `bitvavo` provider mapping. Markets
+without a mapping are reported as `unknown_market` and are not subscribed;
+there is no symbol-based fallback. For example, after `alembic upgrade head`:
+
+```shell
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+INSERT INTO instruments (id, symbol, base_asset, quote_asset, market_type, is_active)
+VALUES ('6f1c1d1e-0000-4000-8000-000000000001', 'BTC-EUR', 'BTC', 'EUR', 'crypto_spot', true);
+INSERT INTO instrument_provider_mappings (source, external_id, instrument_id)
+VALUES ('bitvavo', 'BTC-EUR', '6f1c1d1e-0000-4000-8000-000000000001');
+SQL
+```
+
+`GET /api/v1/market-data/status` reports the connection state, reconnect count,
+last message and subscription times, per-market subscription and order-book
+state, diagnostic counters and per-channel data quality (`current`, `stale`,
+`missing` or `invalid`). Data is `stale` while disconnected, even if it was
+received recently.
+
+Behaviour:
+
+- **Subscriptions** are sent one market at a time. A market counts as
+  subscribed only when Bitvavo confirms every requested channel. A rejected
+  market does not block the others.
+- **Reconnects** use exponential backoff with equal jitter (half to all of
+  `min(max_delay, initial * multiplier^attempt)`), so there is always a pause.
+  The backoff resets after a connection stays up for
+  `BITVAVO_RECONNECT_STABLE_AFTER_SECONDS`. Rate-limit errors (105, 112, or
+  HTTP 429) wait `BITVAVO_RATE_LIMIT_COOLDOWN_SECONDS`, 15 minutes by default,
+  because Bitvavo bans the IP for that long. Subscription, idle and connect
+  timeouts also trigger a reconnect.
+- **Order book:** the `book` channel sends only deltas, and each delta's nonce
+  increments by one. The adapter buffers deltas, requests a `getBook` snapshot
+  and drops buffered deltas already contained in it (`nonce <= snapshot
+  nonce`). From then on it requires contiguous nonces. A nonce gap or
+  decrease, a crossed or locked book, an invalid level or a failed snapshot
+  discards the local book and requests a new snapshot, rate-limited by
+  `BITVAVO_ORDER_BOOK_RESYNC_MIN_INTERVAL_SECONDS`. A book is published only
+  while synchronized and complete, with the top `BITVAVO_ORDER_BOOK_DEPTH`
+  levels and the nonce as its sequence.
+- **Invalid messages:** malformed JSON, invalid numbers (prices must be
+  strings), unknown events, duplicates and out-of-order events are logged and
+  counted, and the connection stays open.
+
+Limitations:
+
+- The ticker is taken from `ticker24h`, because the `ticker` channel sends only
+  changed fields. Its `price_change_24h` is `last - open`.
+- Timestamps are truncated from nanoseconds to microseconds.
+- With a truncated snapshot, levels beyond the snapshot boundary are unknown.
+  If removals leave fewer known levels than the publish depth, the book is
+  treated as invalid and rebuilt.
+- There is no REST backfill, no persistence of streamed data, and no consumer of
+  the event bus yet.
+
+Run the opt-in test against the public API manually, outside CI:
+
+```shell
+BITVAVO_LIVE_TEST=1 python -m pytest tests/manual -m live -s
+```
+
 ## Checks
 
 From the repository root:
@@ -316,7 +395,9 @@ python -m pytest
 Database persistence tests are skipped unless `TEST_DATABASE_URL` points at a
 disposable PostgreSQL database, for example
 `postgresql+asyncpg://user:password@127.0.0.1:5432/scalpai_test`. Each test
-uses its own temporary schema and drops it afterwards.
+uses its own temporary schema and drops it afterwards. The live Bitvavo test in
+`tests/manual` is skipped unless `BITVAVO_LIVE_TEST=1` is set, so CI never
+contacts Bitvavo.
 
 GitHub Actions runs the same checks on pushes and pull requests. The backend job
 starts a throwaway PostgreSQL service, runs the database tests and verifies

@@ -23,6 +23,18 @@ class JsonFormatter(logging.Formatter):
             "duration_ms",
             "environment",
             "error_type",
+            "provider",
+            "market",
+            "channel",
+            "connection_state",
+            "attempt",
+            "delay_seconds",
+            "error_code",
+            "reason",
+            "count",
+            "ws_request_id",
+            "nonce",
+            "expected_nonce",
         ):
             if hasattr(record, name):
                 payload[name] = getattr(record, name)

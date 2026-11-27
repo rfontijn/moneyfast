@@ -1,15 +1,26 @@
 """Validated environment configuration shared by the API and migrations."""
 
-from typing import Literal
+import re
+from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from fastapi import Request
-from pydantic import Field, SecretStr, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import URL
+
+MarketDataChannelName = Literal["ticker", "trades", "order_book"]
+_BITVAVO_MARKET = re.compile(r"^[A-Z0-9]{1,20}-[A-Z0-9]{1,20}$")
 
 
 class ConfigurationError(RuntimeError):
     """Required application configuration is missing or invalid."""
+
+
+def _split_csv(value: object) -> object:
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
 
 
 class Settings(BaseSettings):
@@ -27,6 +38,28 @@ class Settings(BaseSettings):
     database_pool_size: int = Field(default=5, ge=1)
     database_max_overflow: int = Field(default=10, ge=0)
 
+    # Public Bitvavo market data; no credentials are required or accepted.
+    bitvavo_enabled: bool = False
+    bitvavo_ws_url: str = "wss://ws.bitvavo.com/v2/"
+    bitvavo_markets: Annotated[tuple[str, ...], NoDecode] = ()
+    bitvavo_channels: Annotated[frozenset[MarketDataChannelName], NoDecode] = frozenset(
+        {"ticker", "trades", "order_book"}
+    )
+    bitvavo_connect_timeout_seconds: float = Field(default=10, gt=0, le=120)
+    bitvavo_subscription_timeout_seconds: float = Field(default=10, gt=0, le=120)
+    bitvavo_idle_timeout_seconds: float = Field(default=60, ge=0, le=3600)
+    bitvavo_reconnect_initial_delay_seconds: float = Field(default=1, ge=0.1, le=300)
+    bitvavo_reconnect_max_delay_seconds: float = Field(default=60, ge=0.1, le=3600)
+    bitvavo_reconnect_multiplier: float = Field(default=2, ge=1, le=10)
+    bitvavo_reconnect_stable_after_seconds: float = Field(default=60, gt=0, le=3600)
+    bitvavo_rate_limit_cooldown_seconds: float = Field(default=900, ge=1, le=3600)
+    bitvavo_order_book_depth: int = Field(default=25, ge=1, le=1000)
+    bitvavo_order_book_snapshot_depth: int = Field(default=1000, ge=1, le=1000)
+    bitvavo_order_book_snapshot_timeout_seconds: float = Field(default=10, gt=0, le=120)
+    bitvavo_order_book_resync_min_interval_seconds: float = Field(default=5, ge=0, le=600)
+    bitvavo_stale_after_seconds: float = Field(default=15, gt=0, le=3600)
+    bitvavo_trades_stale_after_seconds: float = Field(default=300, gt=0, le=86400)
+
     @property
     def database_url(self) -> URL:
         return URL.create(
@@ -38,13 +71,49 @@ class Settings(BaseSettings):
             database=self.database_name,
         )
 
+    @field_validator("bitvavo_markets", "bitvavo_channels", mode="before")
+    @classmethod
+    def _parse_csv(cls, value: object) -> object:
+        return _split_csv(value)
+
+    @field_validator("bitvavo_markets")
+    @classmethod
+    def _validate_markets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(dict.fromkeys(market.upper() for market in value))
+        if any(not _BITVAVO_MARKET.fullmatch(market) for market in normalized):
+            raise ValueError("markets must look like BASE-QUOTE, for example BTC-EUR")
+        return normalized
+
+    @field_validator("bitvavo_ws_url")
+    @classmethod
+    def _validate_ws_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme not in {"wss", "ws"} or not parts.hostname:
+            raise ValueError("must be a ws:// or wss:// URL")
+        if parts.username or parts.password:
+            raise ValueError("must not contain credentials")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_bitvavo(self) -> Self:
+        if self.bitvavo_enabled and not self.bitvavo_markets:
+            raise ValueError("BITVAVO_MARKETS is required when BITVAVO_ENABLED is true")
+        if not self.bitvavo_channels:
+            raise ValueError("BITVAVO_CHANNELS must contain at least one channel")
+        if self.bitvavo_order_book_snapshot_depth < self.bitvavo_order_book_depth:
+            raise ValueError("BITVAVO_ORDER_BOOK_SNAPSHOT_DEPTH must be >= ORDER_BOOK_DEPTH")
+        if self.bitvavo_reconnect_max_delay_seconds < self.bitvavo_reconnect_initial_delay_seconds:
+            raise ValueError("BITVAVO_RECONNECT_MAX_DELAY_SECONDS must be >= the initial delay")
+        return self
+
 
 def load_settings() -> Settings:
     try:
         return Settings()
     except ValidationError as exc:
+        # Messages are static validator texts; inputs are never included.
         fields = sorted(
-            ".".join(str(part) for part in error["loc"]).upper()
+            ".".join(str(part) for part in error["loc"]).upper() or error["msg"]
             for error in exc.errors(include_input=False)
         )
         raise ConfigurationError(

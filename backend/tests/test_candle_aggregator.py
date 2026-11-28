@@ -267,6 +267,7 @@ def test_late_trade_after_finalization_requires_correction_and_keeps_candle() ->
     frame = feed.frame()
     assert frame.last_finalized.volume == Decimal("1")
     assert frame.counters.corrections_required == 1
+    assert frame.latest_correction_open_time == T0
     # Still on time for the 5m candle, which therefore includes it.
     feed.advance(305)
     (five,) = feed.finalized(TimeFrame.M5)
@@ -299,6 +300,28 @@ def test_trade_older_than_tracking_is_unverifiable() -> None:
     assert feed.corrections() == []
     counters = feed.frame().counters
     assert (counters.late_trades, counters.unverifiable_late_trades) == (1, 1)
+    assert feed.frame().latest_unverifiable_late_open_time == at(-120)
+
+
+def test_integrity_watermarks_are_latest_per_series_and_timeframe() -> None:
+    feed = live_feed()
+    feed.stream(0, instrument=ETH)
+    feed.trade("first", 30)
+    feed.advance(185)
+    feed.trade("latest", 140, received=186)
+    feed.trade("older", 20, received=187)
+    feed.trade("unknown-latest", -60, received=188)
+    feed.trade("unknown-older", -300, received=189)
+
+    btc_minute = feed.frame(TimeFrame.M1)
+    btc_five = feed.frame(TimeFrame.M5)
+    eth_minute = feed.frame(TimeFrame.M1, index=1)
+    assert btc_minute.latest_correction_open_time == at(120)
+    assert btc_minute.latest_unverifiable_late_open_time == at(-60)
+    assert btc_five.latest_correction_open_time is None
+    assert btc_five.latest_unverifiable_late_open_time == at(-300)
+    assert eth_minute.latest_correction_open_time is None
+    assert eth_minute.latest_unverifiable_late_open_time is None
 
 
 def test_duplicate_of_finalized_trade_is_not_a_correction() -> None:

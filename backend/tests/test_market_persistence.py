@@ -133,13 +133,14 @@ class TestInstrumentPersistence:
         self, session: AsyncSession, instrument: Instrument
     ) -> None:
         repository = InstrumentRepository(session)
-        await repository.add_provider_mapping(
-            ProviderInstrumentMapping(
-                instrument_id=instrument.id, source="test-source", external_id="btc_eur"
-            )
+        mapping = ProviderInstrumentMapping(
+            instrument_id=instrument.id, source="test-source", external_id="btc_eur"
         )
+        await repository.add_provider_mapping(mapping)
         assert await repository.get_by_provider_id("test-source", "btc_eur") == instrument
         assert await repository.get_by_provider_id("other-source", "btc_eur") is None
+        assert await repository.get_provider_mapping(instrument.id, "test-source") == mapping
+        assert await repository.get_provider_mapping(instrument.id, "other-source") is None
 
     async def test_market_data_resolver_uses_explicit_mappings_only(
         self, session: AsyncSession, instrument: Instrument

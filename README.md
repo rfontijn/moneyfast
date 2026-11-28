@@ -1,16 +1,15 @@
 # ScalpAI
 
-ScalpAI is an advisory trading intelligence platform. This initial repository
-contains the application foundations only: no trading logic, live execution, or
-exchange connection is implemented.
+ScalpAI is an advisory trading intelligence platform. It includes optional public
+market data and a read-only scanner, but no live execution or autonomous trading.
 
 ## Architecture
 
 - `frontend/ScalpAI.Web`: .NET 10 Blazor Web App for presentation and user
   interaction. Interactive server rendering is available for future real-time
   UI features.
-- `backend`: Python 3.13 FastAPI modular monolith. It will own domain and
-  trading logic; the versioned HTTP API currently exposes health checks.
+- `backend`: Python 3.13 FastAPI modular monolith. It owns market data and the
+  scanner; the versioned HTTP API exposes health, market-data and scanner endpoints.
 - `docker-compose.yml`: runtime services for the frontend, backend, and
   PostgreSQL. The default development override adds source mounts and reload.
 - `.github`: shared Copilot instructions and CI workflow.
@@ -20,8 +19,8 @@ renders a status dashboard. The backend uses SQLAlchemy and an async PostgreSQL
 driver with request-scoped sessions. Provider-independent market domain models
 live in `backend/app/domain/market`; their persistence (instruments, provider
 mappings and finalized candles) lives in `backend/app/infrastructure/persistence`
-with Alembic revision `0001`. Market-data providers and trading persistence will
-be added when needed.
+with Alembic revision `0001`. The optional Bitvavo provider consumes public data;
+trading persistence remains future work.
 
 ## Docker development
 
@@ -493,9 +492,9 @@ existing unique index on `(instrument_id, timeframe, open_time, source)`.
 
 ## Technical indicators
 
-`app/indicators` calculates indicators from finalized candles. It is a library
-only: there is no API endpoint, nothing is persisted or cached, and it produces
-no signals.
+`app/indicators` calculates indicators from finalized candles. The indicator
+service remains a read-only library and produces no signals. The market
+scanner can expose its latest indicator snapshots in memory.
 
 | Indicator | Settings | Convention |
 | --- | --- | --- |
@@ -568,6 +567,111 @@ seed difference after the 250-interval warm-up. Adversarial tests show that a
 price regime change just before the shorter warm-up window uses a large part
 of the limit, exceeds it when `R` is measured on the compared candles only, and
 exceeds it with a slower EMA setting.
+
+## Market scanner
+
+The backend scanner periodically observes an explicit watchlist using persisted,
+finalized candles and the existing default indicator service. It does not discover
+markets, request data or subscriptions from Bitvavo, backfill history, produce
+trading scores or signals, or execute orders. The existing market-data connection
+continues independently; its total Bitvavo usage and current exchange limits have
+not been verified by the scanner.
+
+The scanner is disabled by default. Configure these environment variables for
+the backend (Docker Compose forwards them):
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MARKET_SCANNER_ENABLED` | `false` | Enable the scanner. |
+| `MARKET_SCANNER_TARGETS` | `[]` | JSON array of unique `instrument_id`/`source` pairs, maximum 20 results. |
+| `MARKET_SCANNER_TIMEFRAMES` | `1m` | The scanner accepts only `1m`, which must be enabled for candle aggregation. |
+
+For the intended BTC-EUR and ETH-EUR Bitvavo watchlist, supply the existing,
+verified internal UUIDs in this shape, replacing both placeholders:
+
+```text
+[{"instrument_id":"<BTC-INSTRUMENT-UUID>","source":"bitvavo"},{"instrument_id":"<ETH-INSTRUMENT-UUID>","source":"bitvavo"}]
+```
+
+The instrument records and their Bitvavo provider mappings must already exist
+and be verified; the scanner neither creates nor infers mappings from symbols.
+Configure the existing market-data provider and trades channel for those markets,
+and enable candle aggregation. Enabling the scanner without targets, aggregation,
+or the required aggregation timeframes is a configuration error. Missing,
+inactive, unsupported or mismatched runtime data is reported per target.
+
+One scanner instance per deployment is an operational requirement: the
+process-local lock does not coordinate multiple workers or replicas. The first
+scan starts immediately in the background. Subsequent scans are scheduled on UTC
+minute boundaries plus the settlement delay: with a 12-second delay, a start at
+`:11` is followed by a scan at `:12`. Runs do not overlap. If a run crosses a
+scheduled boundary, at most one current catch-up scan runs; further missed ticks
+are skipped. While an overdue run makes the next start time unknown,
+`next_run_at` is null until the schedule is resolved. A 30-second deadline is
+reported explicitly. Results are held only in the backend process and are lost
+on restart.
+
+For each timeframe the expected close is the interval boundary at or before
+`as_of - settlement_delay`; the target is exactly the preceding interval.
+Settlement delay is candle allowed lateness plus writer flush interval plus two
+seconds (12 seconds with the existing defaults). This is only a margin: an
+in-memory finalized candle is not proof of a database commit. If the expected
+candle is missing, the scanner reports it rather than falling back to an older
+candle or forcing a flush. Exact known no-trade/incomplete gaps and a finalized
+but not yet observed persisted candle are diagnostic reasons, not synthetic data.
+The expected candle can lag wall time by the settlement delay plus one timeframe;
+the scanner accepts it only while its close time is between zero and 120 seconds
+old, both during the scan and when results are read. When the scanner is enabled,
+`allowed lateness + flush interval + 2 seconds + 60 seconds` must not exceed
+120 seconds. These scanner restrictions do not change `5m` aggregation or
+indicator calculations, or the allowed aggregation settings when the scanner is off.
+
+Each target uses one read-only, repeatable-read transaction for its instrument,
+mapping, target candle and up to 250 warm-up intervals. The response preserves
+the indicator calculation metadata, gaps, segment start and bar count, plus a
+SHA-256 fingerprint and count of the actual candle inputs. Gaps reset the
+indicator warm-up; with default settings, 50 contiguous candles are required
+for a complete snapshot. Without backfill, collecting that history takes at
+least 50 minutes for `1m`, plus startup and persistence delays. A correction or
+unverifiable late trade at or after the start of the full requested warm-up
+window blocks the affected instrument, source and timeframe. It can remain
+blocked for approximately 251 minutes as the window advances; scanning again
+does not repair the candle. Unknown integrity counters block the target, and a
+counter regression remains blocked for the process lifetime. Pending aggregation
+input or unhandled dropped input temporarily blocks all targets.
+
+Correction history and these counter checks are process-local. After a restart,
+an uncorrected historical candle can be reported as ready again; durable integrity
+tracking and repair are not implemented. Scanner and candle status responses
+include additional integrity, input-backlog and timestamp fields and reasons;
+strict API clients must account for these additions.
+
+`GET /api/v1/scanner/status` reports lifecycle, scheduling and last-run state
+even when disabled. `GET /api/v1/scanner/results` returns the latest completed,
+partial, failed or cancelled run; it returns `503` with `scanner_disabled`,
+`no_scan_available`, or `last_scan_failed` when no run can be returned.
+Outcomes include `ready`, `warming_up`, `unavailable`, `invalid`, and `error`,
+with explicit reasons. `ready` describes the scan time, not trading approval.
+At scan and read time, the exchange trade timestamp must be present and valid,
+at most 120 seconds old and at most 10 seconds in the future relative to the
+feed snapshot. The receipt timestamp is checked independently: it must be
+present, timezone-aware, no later than the snapshot, and at most 120 seconds
+old. Missing receipt times report `trades_unavailable`; invalid or future
+receipt times report `trades_invalid`; stale receipt times report `trades_stale`.
+An out-of-order trade can make the exchange and receipt timestamps refer to
+different messages, so they are never compared directly. Repeated reasons are
+reported once.
+At read time, candle age, scan age, expected interval and current feed health
+are checked again; only still-valid ready targets appear in
+`current_ready_targets`. Reasons appear in `validity` without rewriting the
+historical run. Decimal prices, indicators and metrics serialize as strings.
+Instrument and mapping changes are read on the next scan, not re-queried by GET.
+
+The optional candle return, ATR percentage and relative volume are descriptive,
+not recommendations. Relative volume divides the target candle's volume by
+the existing 20-candle volume SMA, which includes that target candle; an
+unavailable indicator or zero denominator has an explicit null reason. Candle
+volume alone does not establish liquidity or an executable price.
 
 ## Checks
 

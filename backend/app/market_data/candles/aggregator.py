@@ -119,6 +119,8 @@ class _Frame:
     late: int = 0
     corrections: int = 0
     unverifiable_late: int = 0
+    latest_correction_open_time: datetime | None = None
+    latest_unverifiable_late_open_time: datetime | None = None
 
     def outcome_of(self, open_time: datetime) -> IntervalOutcome | None:
         index = bisect.bisect_right(self.history, open_time, key=lambda d: d.start) - 1
@@ -329,6 +331,9 @@ class CandleAggregator:
         outcome = frame.outcome_of(open_time)
         if outcome is None:
             frame.unverifiable_late += 1
+            frame.latest_unverifiable_late_open_time = max(
+                frame.latest_unverifiable_late_open_time or open_time, open_time
+            )
             logger.info(
                 "Trade is older than the candle history",
                 extra={
@@ -343,6 +348,9 @@ class CandleAggregator:
         if outcome is IntervalOutcome.INCOMPLETE:
             return []
         frame.corrections += 1
+        frame.latest_correction_open_time = max(
+            frame.latest_correction_open_time or open_time, open_time
+        )
         logger.warning(
             "Late trade for a decided candle interval",
             extra={
@@ -529,6 +537,8 @@ class CandleAggregator:
                 corrections_required=frame.corrections,
                 unverifiable_late_trades=frame.unverifiable_late,
             ),
+            latest_correction_open_time=frame.latest_correction_open_time,
+            latest_unverifiable_late_open_time=frame.latest_unverifiable_late_open_time,
         )
 
 

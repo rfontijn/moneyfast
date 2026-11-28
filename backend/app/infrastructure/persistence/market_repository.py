@@ -87,6 +87,23 @@ class InstrumentRepository:
         )
         return _to_instrument(record) if record is not None else None
 
+    async def get_provider_mapping(
+        self, instrument_id: InstrumentId, source: str
+    ) -> ProviderInstrumentMapping | None:
+        record = await self._session.scalar(
+            select(InstrumentProviderMappingRecord).where(
+                InstrumentProviderMappingRecord.instrument_id == instrument_id,
+                InstrumentProviderMappingRecord.source == source,
+            )
+        )
+        if record is None:
+            return None
+        return ProviderInstrumentMapping(
+            instrument_id=InstrumentId(record.instrument_id),
+            source=record.source,
+            external_id=record.external_id,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class CandleInsertResult:

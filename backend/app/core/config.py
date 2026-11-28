@@ -10,6 +10,13 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import URL
 
 from app.domain.market.timeframe import TimeFrame
+from app.scanner.settings import (
+    MAX_CANDLE_AGE_SECONDS,
+    MAX_SCANNER_TARGETS,
+    SCAN_INTERVAL_SECONDS,
+    SETTLEMENT_BUFFER_SECONDS,
+    ScannerWatchTarget,
+)
 
 MarketDataChannelName = Literal["ticker", "trades", "order_book"]
 _BITVAVO_MARKET = re.compile(r"^[A-Z0-9]{1,20}-[A-Z0-9]{1,20}$")
@@ -70,6 +77,10 @@ class Settings(BaseSettings):
     candle_persistence_batch_size: int = Field(default=100, ge=1, le=1000)
     candle_flush_interval_seconds: float = Field(default=5, gt=0, le=300)
 
+    market_scanner_enabled: bool = False
+    market_scanner_targets: tuple[ScannerWatchTarget, ...] = ()
+    market_scanner_timeframes: Annotated[tuple[TimeFrame, ...], NoDecode] = (TimeFrame.M1,)
+
     @property
     def database_url(self) -> URL:
         return URL.create(
@@ -81,7 +92,13 @@ class Settings(BaseSettings):
             database=self.database_name,
         )
 
-    @field_validator("bitvavo_markets", "bitvavo_channels", "candle_timeframes", mode="before")
+    @field_validator(
+        "bitvavo_markets",
+        "bitvavo_channels",
+        "candle_timeframes",
+        "market_scanner_timeframes",
+        mode="before",
+    )
     @classmethod
     def _parse_csv(cls, value: object) -> object:
         return _split_csv(value)
@@ -102,6 +119,24 @@ class Settings(BaseSettings):
         if any(not _BITVAVO_MARKET.fullmatch(market) for market in normalized):
             raise ValueError("markets must look like BASE-QUOTE, for example BTC-EUR")
         return normalized
+
+    @field_validator("market_scanner_targets")
+    @classmethod
+    def _validate_scanner_targets(
+        cls, value: tuple[ScannerWatchTarget, ...]
+    ) -> tuple[ScannerWatchTarget, ...]:
+        if len(value) > MAX_SCANNER_TARGETS:
+            raise ValueError(f"at most {MAX_SCANNER_TARGETS} scanner targets are allowed")
+        if len({(target.instrument_id, target.source) for target in value}) != len(value):
+            raise ValueError("scanner instrument and source pairs must be unique")
+        return value
+
+    @field_validator("market_scanner_timeframes")
+    @classmethod
+    def _validate_scanner_timeframes(cls, value: tuple[TimeFrame, ...]) -> tuple[TimeFrame, ...]:
+        if value != (TimeFrame.M1,):
+            raise ValueError("scanner timeframes must contain only 1m")
+        return value
 
     @field_validator("bitvavo_ws_url")
     @classmethod
@@ -129,6 +164,21 @@ class Settings(BaseSettings):
             and "trades" not in self.bitvavo_channels
         ):
             raise ValueError("CANDLE_AGGREGATION_ENABLED requires the Bitvavo trades channel")
+        if self.market_scanner_enabled:
+            if not self.market_scanner_targets:
+                raise ValueError("MARKET_SCANNER_TARGETS is required when the scanner is enabled")
+            if not self.candle_aggregation_enabled:
+                raise ValueError("The scanner requires CANDLE_AGGREGATION_ENABLED")
+            if not set(self.market_scanner_timeframes).issubset(self.candle_timeframes):
+                raise ValueError("Scanner timeframes must be enabled for candle aggregation")
+            if (
+                self.candle_allowed_lateness_seconds
+                + self.candle_flush_interval_seconds
+                + SETTLEMENT_BUFFER_SECONDS
+                + SCAN_INTERVAL_SECONDS
+                > MAX_CANDLE_AGE_SECONDS
+            ):
+                raise ValueError("Scanner settlement and candle age may not exceed 120 seconds")
         return self
 
 

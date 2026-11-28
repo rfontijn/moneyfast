@@ -5,6 +5,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 
 from app.domain.market import DataQuality, DataSourceId, InstrumentId, OHLCVCandle, TimeFrame
+from app.domain.market.values import UtcDatetime
 from app.market_data.candles.events import GapReason, IntervalOutcome
 from app.market_data.events import TradeStreamState
 
@@ -45,6 +46,8 @@ class TimeFrameStatus(_StatusModel):
     open_candles: tuple[OpenCandleStatus, ...]
     recent_gaps: tuple[GapStatus, ...]
     counters: TimeFrameCounters
+    latest_correction_open_time: UtcDatetime | None = None
+    latest_unverifiable_late_open_time: UtcDatetime | None = None
 
 
 class SeriesStatus(_StatusModel):
@@ -80,3 +83,5 @@ class CandleAggregationStatus(_StatusModel):
     last_observation_stall_at: datetime | None
     series: tuple[SeriesStatus, ...]
     persistence: PersistenceStatus
+    pending_input_events: int | None = None
+    unhandled_dropped_input_events: int | None = None

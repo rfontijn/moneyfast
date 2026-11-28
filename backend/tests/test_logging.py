@@ -13,12 +13,14 @@ def test_json_formatter_omits_exception_details_and_arbitrary_secret_fields() ->
     record.exc_info = (ValueError, error, None)
     record.database_password = "sensitive-value"
     record.request_id = "request-123"
+    record.scan_id = "scan-123"
 
     formatted = JsonFormatter().format(record)
     payload = json.loads(formatted)
 
     assert payload["level"] == "ERROR"
     assert payload["request_id"] == "request-123"
+    assert payload["scan_id"] == "scan-123"
     assert payload["error_type"] == "ValueError"
     assert datetime.fromisoformat(payload["timestamp"]).utcoffset() == timedelta(0)
     assert "sensitive-value" not in formatted

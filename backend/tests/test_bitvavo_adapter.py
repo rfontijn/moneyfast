@@ -449,6 +449,9 @@ async def test_duplicate_and_out_of_order_events_are_counted(cleanup: list[Harne
     diagnostics = h.market().diagnostics
     assert diagnostics.duplicate_events == 2
     assert diagnostics.out_of_order_events == 2
+    trades = next(item for item in h.market().channels if item.channel is MarketDataChannel.TRADES)
+    assert trades.last_event_at == T0 + timedelta(seconds=1)
+    assert trades.last_received_at == T0
 
 
 async def test_invalid_and_unknown_messages_do_not_break_the_connection(

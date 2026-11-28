@@ -13,6 +13,7 @@ from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Database
 from app.market_data.service import create_market_data_service
+from app.scanner.runtime import create_scanner
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.database = database
         market_data = create_market_data_service(settings, database.session_factory)
         app.state.market_data = market_data
+        scanner = create_scanner(settings, database.session_factory, market_data)
+        app.state.scanner = scanner
         logger.info(
             "Application started",
             extra={"event": "application_started", "environment": settings.app_environment},
@@ -34,13 +37,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             # Providers connect in the background; startup never waits for an exchange.
             await market_data.start()
+            await scanner.start()
             yield
         finally:
-            await market_data.stop()
-            del app.state.market_data
-            await database.dispose()
-            del app.state.database
-            logger.info("Application stopped", extra={"event": "application_stopped"})
+            try:
+                await scanner.stop()
+            finally:
+                del app.state.scanner
+                try:
+                    await market_data.stop()
+                finally:
+                    del app.state.market_data
+                    await database.dispose()
+                    del app.state.database
+                    logger.info("Application stopped", extra={"event": "application_stopped"})
 
     development = settings.app_environment == "Development"
     app = FastAPI(

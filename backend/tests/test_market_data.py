@@ -12,6 +12,8 @@ from app.core.config import ConfigurationError, Settings, load_settings
 from app.domain.market import Instrument, MarketTrade, MarketType, TimeFrame, TradeSide
 from app.market_data.backoff import BackoffPolicy, ExponentialBackoff
 from app.market_data.bus import MarketDataEventBus
+from app.market_data.candles.service import CandleAggregationService
+from app.market_data.candles.status import CandleAggregationStatus, PersistenceStatus
 from app.market_data.channels import MarketDataChannel
 from app.market_data.events import TradeReceived
 from app.market_data.providers.bitvavo import BitvavoAdapterConfig, BitvavoMarketDataAdapter
@@ -320,3 +322,38 @@ async def test_status_endpoint_reports_provider_state(
     assert provider["source"] == "fake"
     assert provider["state"] == "connected"
     assert provider["connected_since"] == "2026-01-05T10:00:00Z"
+
+
+@pytest.mark.asyncio
+async def test_status_endpoint_exposes_candle_input_backlog(
+    client: AsyncClient, market_data_service: MarketDataService
+) -> None:
+    candles = MagicMock(spec=CandleAggregationService)
+    candles.status.return_value = CandleAggregationStatus(
+        timeframes=(TimeFrame.M1, TimeFrame.M5),
+        allowed_lateness_seconds=5,
+        dropped_input_events=0,
+        observation_stalls=0,
+        last_observation_stall_at=None,
+        series=(),
+        persistence=PersistenceStatus(
+            pending=0,
+            persisted=0,
+            duplicates=0,
+            rejected=0,
+            dropped=0,
+            failed_attempts=0,
+            last_error=None,
+            last_flush_at=None,
+        ),
+        pending_input_events=2,
+        unhandled_dropped_input_events=1,
+    )
+    market_data_service.candles = candles
+
+    response = await client.get("/api/v1/market-data/status")
+    assert response.status_code == 200
+    status = response.json()["candles"]
+    assert status["timeframes"] == ["1m", "5m"]
+    assert status["pending_input_events"] == 2
+    assert status["unhandled_dropped_input_events"] == 1

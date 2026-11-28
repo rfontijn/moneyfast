@@ -396,6 +396,42 @@ async def test_input_queue_overflow_breaks_coverage() -> None:
     assert gaps[0].detail == "input_events_dropped"
 
 
+async def test_status_reports_queued_and_unhandled_dropped_input() -> None:
+    h = Harness(queue_size=1)
+    h.stream(0)
+    h.trade("dropped", 10)
+
+    pending = h.service.status()
+    assert pending.pending_input_events == 1
+    assert pending.unhandled_dropped_input_events == 1
+    assert pending.dropped_input_events == 0
+
+    h.service.process_available()
+    handled = h.service.status()
+    assert handled.pending_input_events == 0
+    assert handled.unhandled_dropped_input_events == 0
+    assert handled.dropped_input_events == 1
+
+
+async def test_failed_drop_handling_remains_visible(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(queue_size=1)
+    h.stream(0)
+    h.service.process_available()
+    h.trade("queued", 10)
+    h.trade("dropped", 20)
+
+    def fail_drop(at: datetime) -> list[CandleEvent]:
+        raise RuntimeError("drop handling failed")
+
+    monkeypatch.setattr(h.service.aggregator, "on_input_dropped", fail_drop)
+    with pytest.raises(RuntimeError, match="drop handling failed"):
+        h.service.process_available()
+    status = h.service.status()
+    assert status.pending_input_events == 0
+    assert status.unhandled_dropped_input_events == 1
+    assert status.dropped_input_events == 0
+
+
 async def test_clock_jump_while_live_does_not_finalize_unobserved_intervals() -> None:
     h = Harness()
     h.service.mark_alive()  # liveness tracking as started by ``start``

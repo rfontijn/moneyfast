@@ -168,6 +168,13 @@ class CandleAggregationService:
         self._alive = max(previous, now)
 
     def status(self) -> CandleAggregationStatus:
+        subscription = self._subscription
+        pending = subscription.qsize() if subscription is not None else None
+        unhandled_drops = (
+            subscription.dropped - self._dropped_seen
+            if subscription is not None and subscription.dropped >= self._dropped_seen
+            else None
+        )
         return CandleAggregationStatus(
             timeframes=self.aggregator.timeframes,
             allowed_lateness_seconds=self.aggregator.allowed_lateness.total_seconds(),
@@ -176,6 +183,8 @@ class CandleAggregationService:
             last_observation_stall_at=self._last_stall_at,
             series=self.aggregator.status(),
             persistence=self.writer.status(),
+            pending_input_events=pending,
+            unhandled_dropped_input_events=unhandled_drops,
         )
 
     async def _heartbeat(self) -> None:
@@ -227,8 +236,8 @@ class CandleAggregationService:
 
     def _check_dropped(self, subscription: MarketDataSubscription) -> None:
         if subscription.dropped > self._dropped_seen:
-            self._dropped_seen = subscription.dropped
             self._handle(self.aggregator.on_input_dropped(self._clock()))
+            self._dropped_seen = subscription.dropped
 
     def _apply(self, event: MarketDataEvent) -> None:
         self._check_alive()

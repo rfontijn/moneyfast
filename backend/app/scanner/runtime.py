@@ -220,7 +220,6 @@ class ScannerRuntime:
         async with self._lock:
             self._state = ScannerState.RUNNING
             self._last_started_at = self._service.now()
-            self._last_error = None
             try:
                 run = await self._service.scan()
             except ScannerRunCancelled as exc:

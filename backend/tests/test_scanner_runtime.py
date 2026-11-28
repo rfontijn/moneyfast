@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 
+from app.api.v1.scanner import scanner_results
 from app.domain.market import (
     DataQuality,
     DataQualityStatus,
@@ -420,6 +422,45 @@ async def test_runtime_failure_does_not_fall_back_to_previous_success() -> None:
 
     assert runtime.results() is None
     assert runtime.status().last_error == "RuntimeError"
+
+
+async def test_failure_remains_reported_while_the_next_run_is_in_progress() -> None:
+    service = fake_service()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def scan() -> ScanRun:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("test failure")
+        entered.set()
+        await release.wait()
+        return empty_run()
+
+    service.scan = AsyncMock(side_effect=scan)
+    runtime = ScannerRuntime(True, service)
+    await runtime._run_once()
+    assert runtime.status().last_error == "RuntimeError"
+
+    running = asyncio.create_task(runtime._run_once())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert runtime.status().state is ScannerState.RUNNING
+        assert runtime.status().last_error == "RuntimeError"
+        with pytest.raises(HTTPException) as failure:
+            await scanner_results(runtime)
+        assert failure.value.status_code == 503
+        detail: object = failure.value.detail
+        assert isinstance(detail, dict)
+        assert detail == {"code": "last_scan_failed"}
+    finally:
+        release.set()
+        await running
+
+    assert runtime.status().last_error is None
+    assert runtime.results() is not None
 
 
 async def test_results_recheck_time_and_current_feed() -> None:

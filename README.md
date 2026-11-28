@@ -638,7 +638,11 @@ window blocks the affected instrument, source and timeframe. It can remain
 blocked for approximately 251 minutes as the window advances; scanning again
 does not repair the candle. Unknown integrity counters block the target, and a
 counter regression remains blocked for the process lifetime. Pending aggregation
-input or unhandled dropped input temporarily blocks all targets.
+input or unhandled dropped input temporarily blocks all targets. The candle
+`dropped_input_events` counter advances only after a drop has been handled, so
+a failed handling attempt is retried and remains visible as
+`unhandled_dropped_input_events`; scanner results stay blocked (fail-closed)
+until it succeeds.
 
 Correction history and these counter checks are process-local. After a restart,
 an uncorrected historical candle can be reported as ready again; durable integrity

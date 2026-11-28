@@ -1276,7 +1276,9 @@ async def test_maximum_scan_load_yields_without_candle_observation_stalls(
 
     assert run.outcome is ScanRunOutcome.COMPLETED
     assert run.expected_count == run.processed_count == run.ready_count == 20
-    assert all(item.input_trace.candle_count == 251 for item in run.results if item.input_trace)
+    for result in run.results:
+        assert result.input_trace is not None
+        assert result.input_trace.candle_count == 251
     assert max(delays) <= 0.5
     assert heartbeat.status().observation_stalls == 0
 

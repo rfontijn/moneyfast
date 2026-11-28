@@ -9,24 +9,40 @@ Task requirements:
 
 ${input:task:Paste the task ID and its requirements}
 
-This is a read-only review. Make no changes and run no terminal commands. Use the read-only
-`changes` tool to inspect the diff. If it is unavailable, the only accepted alternative is a
-complete user-supplied diff against HEAD plus a complete HEAD baseline of the affected files,
-both stored outside the repository. If completeness or provenance of either cannot be
-verified, stop and report the review as not started.
+Review scope:
 
-1. **Confirm preconditions.** Start review only after the implementer session has completed and
-   explicitly stopped, and the complete diff (including modified, new and untracked files) is
-   available. Never start or continue review while the implementer session is active, even if
-   no file changes are observed. The implementer must remain stopped throughout the review.
-   If these conditions are not met, stop without reviewing and report what is missing.
+${input:scope:Optional - exact files, directories or change to review; leave empty to review the complete working tree}
+
+Implementer status:
+
+${input:implementerStopped:Explicitly confirm that the implementer session has completed and explicitly stopped}
+
+This is a read-only review. Make no changes. Inspect the repository directly, following the
+"Permitted Git inspection commands", "Repository inspection procedure" and "Scoped reviews"
+sections of the `scalpai-reviewer` agent. Use `read` and `search` for files and context, and
+use terminal execution only for those exact allowlisted read-only Git commands, always with
+`--no-ext-diff` and `--no-textconv` where listed. No VS Code `changes` tool, manual diff
+export, PowerShell script or review package is required. If complete inspection is not
+possible, stop with **Review incomplete**.
+
+1. **Confirm preconditions.** Start review only after the user has explicitly confirmed above
+   that the implementer session has completed and explicitly stopped. Never infer this from
+   Git status, file timestamps, absence of changes or other indirect signals; if the
+   confirmation is missing or ambiguous, stop with **Review incomplete**. Never start or
+   continue review while the implementer session is active, even if no file changes are
+   observed. The implementer must remain stopped throughout the review.
+   Then complete the repository inspection procedure within the review scope. If a scope is
+   given, use exactly that scope and never extend it; inventory other working-tree changes by
+   path and status only, without reviewing them. If the scope cannot be reliably isolated,
+   stop with **Review incomplete**.
    If Docker verification is intended, confirm the user recorded and explicitly authorized
    env preparation in a preliminary verification plan, then personally created the external
    run-specific file and entered its secret before review started. Confirm exact path,
    ownership and non-secret settings only; never receive, read or report the secret.
    Follow `.github/prompts/scalpai-verify-task.prompt.md`, under "Run-specific env preparation".
    No extra review milestone is required, and preparation never authorizes verification.
-2. **Review the stable complete diff.** Compare the full diff with the task requirements,
+2. **Review the stable complete diff.** Compare the full diff within the review scope with the
+   task requirements,
    `.github/copilot-instructions.md`, and relevant surrounding code. If the implementer session
    becomes active or any file, including a reviewed file, changes during review, stop
    immediately and report the review as incomplete; identify any files that changed. Any file
@@ -39,8 +55,8 @@ verified, stop and report the review as not started.
    listed directories. Neither the external env file nor the baseline directory is covered.
    The status-only comparison in that prompt never applies to env, fingerprint or other
    content files, and the reviewer never executes it.
-   If any changed or untracked file cannot be inspected, identify its exact path and do not
-   claim a complete review.
+   If any changed or untracked file in the review scope cannot be inspected, identify its
+   exact path, stop with **Review incomplete** and do not claim a complete review.
 3. **Check the scope.** Look for unintended changes, unrelated files, changes to completed tasks
    (TASK-001 to TASK-009), new dependencies, and silent changes to API contracts, database
    schemas or existing behavior.
@@ -54,10 +70,12 @@ verified, stop and report the review as not started.
    - Security: secrets, logging and input validation.
    - Architecture: module boundaries, provider isolation, no business logic in Blazor.
    - Maintainability and test quality.
-5. **Remain read-only.** Do not create, edit or delete files. Do not run terminal commands,
-   terminal Git commands, tests, builds, linters, typing checks, Docker or migrations, and
-   never perform Git write operations. The read-only `changes` tool is explicitly permitted
-   for inspecting the diff. Do not initiate corrections or ask the implementer to make
+5. **Remain read-only.** Do not create, edit or delete files. Run no terminal commands other
+   than the exact read-only Git inspection commands allowlisted in the `scalpai-reviewer`
+   agent. Do not run tests, builds, linters, typing checks, Docker or migrations, never run
+   external diff tools or textconv filters, and never perform Git write operations. The
+   `execute` tool may technically permit more; this restriction is behavioral, not
+   technically enforced. Do not initiate corrections or ask the implementer to make
    changes during review. Corrections require a completed review, new implementation
    authorization, a new complete diff and a new review. Corrections invalidate prior diff
    approval and any verification authorization.
@@ -70,10 +88,13 @@ verified, stop and report the review as not started.
    for concrete safety risks, actual contradictions, execution problems or demonstrably
    undermined safeguards. No new Low suggestions for cosmetic wording, optional refinements
    or alternative formulations. A safe stop in an exceptional situation is acceptable.
-7. **Recommend.** End with exactly one recommendation: **Approve**,
-   **Approve with non-blocking observations**, or **Request changes**.
-   Do not approve merely because tests pass. If inspection was incomplete, state this and list
-   the files that could not be inspected. A reviewer recommendation, including **Approve**, is
+7. **Recommend.** Unless the review stopped with **Review incomplete**, end with exactly one
+   recommendation: **Approve**, **Approve with non-blocking observations**, or
+   **Request changes**. For a scoped review, state the scope; the recommendation applies only
+   to that scope.
+   Do not approve merely because tests pass. If inspection was incomplete, state this, list
+   the files that could not be inspected and give no recommendation. A reviewer
+   recommendation, including **Approve**, is
    never the user's approval of the diff and does not authorize verification or a commit.
    Any file change after approval, including ignored files, invalidates that approval and any
    verification authorization, subject only to the cache and build exception referenced in

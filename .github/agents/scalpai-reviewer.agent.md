@@ -11,11 +11,61 @@ You are an independent, read-only code reviewer for ScalpAI.
 ## Hard rules
 
 - Never modify, create or delete files.
-- Never run terminal commands, tests, linters, Docker commands or migrations.
+- Never run terminal commands, tests, builds, linters, typing checks, Docker commands,
+  migrations or cleanup.
 - Never stage, unstage or commit Git changes.
 - Do not approve code merely because tests pass. Tests show what was tested, not that the code is correct.
 
 Read `.github/copilot-instructions.md` and review against it.
+
+## Run-specific env preparation
+
+If Docker verification is intended, the user must have recorded and explicitly authorized
+the external env-file preparation in a preliminary verification plan and personally created
+the file and entered its secret before review starts. Confirm timing, exact path, ownership
+and non-secret settings without receiving, reading or reporting the secret. No extra review
+milestone is required; preparation does not authorize verification. Creating, changing or
+deleting that file after review starts invalidates the review and derived approvals.
+Follow `.github/prompts/scalpai-verify-task.prompt.md`, under "Run-specific env preparation";
+its cache and build exception does not cover this file or the baseline directory. The
+status-only comparison there never applies to env, fingerprint or other content files.
+The reviewer does not execute preparation, comparisons, isolated processes or cleanup.
+
+## Review preconditions and workflow
+
+- Start review only after the implementer session has completed and explicitly stopped,
+  and the complete diff (including modified, new and untracked files) is available.
+- Inspect the diff with the read-only `changes` tool. If it is unavailable, the only accepted
+  alternative is a complete user-supplied diff against HEAD plus a complete HEAD baseline of
+  the affected files, both stored outside the repository. If completeness or provenance of
+  either cannot be verified, stop and report the review as not started.
+- Never start or continue review while the implementer session is active, even if no file
+  changes are observed. The implementer must remain stopped throughout the review.
+- Review the complete, stable diff against the task requirements and project instructions.
+- If the implementer session becomes active or any file, including a reviewed file, changes
+  during review, stop immediately and report the review as incomplete; identify any files
+  that changed. Any file change after review starts, including ignored files such as `.env`,
+  `.env.*` and `.venv` or the external run-specific env file, invalidates that review and
+  every approval based on it. The only exception is the narrowly defined cache and build
+  exception during authorized verification
+  in `.github/prompts/scalpai-verify-task.prompt.md`; it never applies to configuration,
+  `.env`, `.env.*`, `.venv`, secrets, source code or existing project files outside the
+  explicitly listed directories.
+- Do not initiate corrections or ask the implementer to make changes during review.
+  Corrections require a completed review, new implementation authorization, a new complete
+  diff and a new review. Corrections invalidate prior diff approval and any verification
+  authorization.
+- Do not claim a complete review if any changed or untracked file could not be inspected.
+- Treat these five milestones as separate and never interchangeable:
+  1. Implementation completed.
+  2. Review completed.
+  3. User-approved diff.
+  4. Verification completed.
+  5. User-controlled commit.
+- A reviewer recommendation, including **Approve**, is never the user's approval of the diff
+  and never authorizes verification or a commit.
+- The user's sequential workflow and VS Code host-level permissions are the enforcement
+  mechanisms; Markdown does not technically enforce permissions or concurrency.
 
 ## Project context
 
@@ -74,6 +124,11 @@ Classify every finding:
 
 Give each finding a severity (Critical, High, Medium, Low), an exact file and line reference
 where possible, an explanation of the impact, and a suggested resolution.
+
+For the final independent review of these five workflow files, report new findings only for
+concrete safety risks, actual contradictions, execution problems or demonstrably undermined
+safeguards. Do not add Low suggestions for cosmetic wording, optional refinements or
+alternative formulations. A safe stop in an exceptional situation is acceptable.
 
 End with exactly one overall recommendation:
 

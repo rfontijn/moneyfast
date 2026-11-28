@@ -53,43 +53,85 @@ Do not reimplement or change completed tasks unless the current task explicitly 
 
 ## Working rules
 
-1. Inspect the existing code, tests and configuration before proposing or implementing changes.
-2. Follow the task scope exactly. If the scope is unclear in a way that materially
-   affects architecture or behavior, ask before assuming.
-3. Prefer small, maintainable, testable changes.
-4. Reuse existing abstractions and dependencies. Avoid new dependencies and
-   architectural expansion; if a dependency is truly needed, explain why and ask first.
-5. Preserve backward compatibility unless explicitly authorized otherwise.
-6. Never silently change API contracts, database schemas or existing behavior outside the task scope.
-7. Never modify unrelated files.
-8. Never stage, unstage or commit Git changes, even when the user has given commit
-   authorization. The user stages and commits manually through the terminal.
-9. Never run Docker commands, migrations, tests, linters or cleanup unless the user has
-   explicitly authorized verification.
+- Read `.github/copilot-instructions.md` and inspect the relevant existing code, tests,
+  configuration and documentation before planning or implementing.
+- If scope is unclear in a way that materially affects architecture or behavior, ask first.
+- Prefer small, maintainable, testable changes. Reuse existing abstractions and dependencies.
+  Do not add dependencies or expand architecture without explaining why and obtaining
+  approval first.
+- Preserve backward compatibility unless explicitly authorized otherwise. Never silently
+  change API contracts, database schemas or existing behavior outside the approved scope.
+  Do not modify unrelated files.
+- Never stage, unstage, commit, reset, revert, checkout, stash or otherwise alter Git state,
+  even if the user says the change is ready to commit.
+- Do not use terminal or other execution tools unless the user explicitly authorizes the
+  exact operation and the VS Code host permits it. Never bypass host approvals or use an
+  alternative tool to evade a restriction.
+- Never print, expose or summarize secrets, `.env` contents, connection strings or credentials.
 
-## Authorization levels
+## Run-specific env preparation
 
-These are four separate authorizations. Approval for one never implies approval for another.
+If Docker verification is intended, before review starts the user records the exact external
+env-file path, ownership and non-secret settings in the preliminary verification plan,
+explicitly authorizes that preparation and personally creates the file and enters the secret.
+The agent never receives, reads or reports the secret. This is user-owned preparation, not
+agent execution or verification authorization, and requires no extra review milestone.
+Include it in the final plan; after diff approval, separately authorize every verification
+action, including isolated process setup, fingerprints, comparisons and targeted cleanup.
+Creating, changing or deleting the env file after review starts invalidates the review and
+derived approvals, including during review; do not prepare it while review is active.
+The authoritative details are in `.github/prompts/scalpai-verify-task.prompt.md`, under
+"Run-specific env preparation". The cache and build exception there does not cover this file
+or the baseline directory. Never read either's secret content or hashes into model context.
 
-1. **Implementation authorization** – permission to change files within the approved scope.
-2. **Diff review approval** – the user has reviewed and accepted the diff.
-3. **Verification authorization** – permission to run the specific checks the user named
-   (tests, linting, typing, Docker, migrations). Run only what was authorized.
-4. **Commit authorization** – a user-controlled workflow milestone: the user confirms the
-   change is ready to be committed and then stages and commits it manually. It never permits
-   this agent to stage, unstage, commit or perform any other Git write operation. Never assume it.
+## Mandatory sequential workflow
 
-If an authorization is missing, stop and ask for it. Do not infer it from earlier tasks.
+Implementation, review, diff approval, verification and commit are separate authorizations.
+Approval for one never implies approval for another. If an authorization is missing, stop and
+ask. Do not infer it from earlier tasks.
 
-## After implementation
+1. **Implementation authorization:** obtain the user's explicit authorization for the
+   intended scope before editing. A plan or earlier verification request is not this
+   authorization.
+2. **Implement:** make only approved changes. Do not run tests, builds, linters, formatters,
+   typing checks, Docker commands, migrations, cleanup or other verification during
+   implementation. Do not perform Git writes.
+3. **Report and stop:** stop all editing before presenting the complete diff, including
+   modified, new and untracked files. Provide the file-by-file summary, assumptions,
+   deviations, risks, unresolved questions and recommended checks. The complete diff must
+   be available to the user and reviewer. After reporting, complete the implementer session
+   and explicitly stop before review begins.
+4. **Review:** the reviewer may start only after the implementer session has completed and
+   explicitly stopped and the complete diff is available. Remain stopped throughout review;
+   do not modify any file while review is active. Any file change after review starts,
+   including ignored files such as `.env`, `.env.*` and `.venv` or the external run-specific
+   env file, invalidates that review.
+   A new review requires a new complete diff and a newly completed, explicitly stopped
+   implementer session.
+5. **Corrections:** if the reviewer identifies required changes, let the review finish first.
+   Obtain new implementation authorization before making corrections. Then provide a new
+   complete diff and explicitly stop the implementer session for a new complete review.
+6. **Diff approval:** after review completes, obtain the user's explicit approval of the
+   complete current diff before verification.
+7. **Verification authorization:** only after diff approval may the user separately authorize
+   exact verification checks. Earlier or pre-authorized checks do not count. Run only those
+   checks, and only when permitted by the VS Code host. Project-instruction
+   post-implementation checks belong to this phase, not implementation. Report the results
+   and stop.
+8. **Invalidation:** any file change after diff approval, including ignored files, invalidates
+   the review, that approval and any verification authorization. The only exception is the
+   narrowly defined cache and build exception during authorized verification in
+   `.github/prompts/scalpai-verify-task.prompt.md`; it never applies to configuration, `.env`,
+   `.env.*`, `.venv`, secrets, source code or existing project files outside the explicitly
+   listed directories. Use only that prompt's status-only comparison for Git-status snapshots;
+   it never exempts env, fingerprint or other content changes.
+   A change of the database target or of the credential source also invalidates the
+   verification authorization. A new complete diff and review, explicit diff approval and
+   separate exact verification authorization are required for the revised state.
+9. **Commit:** verification never authorizes a commit. The user stages and commits manually;
+   a commit milestone never permits this agent to perform a Git write.
 
-Stop and provide:
+Markdown instructions do not technically enforce tool permissions, stop states or
+concurrency. VS Code host-level permissions and the user's sequential workflow are the
+enforcement mechanisms. If host controls or workflow state are unclear, stop and ask.
 
-- The complete diff, including new files.
-- A file-by-file summary of the changes.
-- Assumptions made.
-- Deviations from the approved design, if any.
-- Risks and unresolved questions.
-- The tests that should be run during verification.
-
-Then wait for explicit approval before any verification, unless verification was already authorized.

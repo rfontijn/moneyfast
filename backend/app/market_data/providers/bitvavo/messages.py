@@ -171,7 +171,7 @@ def parse_message(text: str) -> BitvavoMessage:
         # parse_float=Decimal keeps any unexpected JSON number exact; the
         # validators still reject non-string prices.
         raw = json.loads(text, parse_float=Decimal)
-    except (json.JSONDecodeError, RecursionError):
+    except json.JSONDecodeError, RecursionError:
         raise BitvavoMessageError("malformed JSON") from None
     if not isinstance(raw, dict):
         raise BitvavoMessageError("message is not a JSON object")

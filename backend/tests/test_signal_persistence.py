@@ -289,8 +289,7 @@ def at(minute: int, **changes: Any) -> Signal:
 def keys(signals: list[Signal]) -> list[tuple[int, str, str]]:
     """(signal minute after T0, source, strategy) per signal."""
     return [
-        (int((s.signal_time - T0) / timedelta(minutes=1)), s.source, s.strategy_id)
-        for s in signals
+        (int((s.signal_time - T0) / timedelta(minutes=1)), s.source, s.strategy_id) for s in signals
     ]
 
 

@@ -292,6 +292,29 @@ silently. Duplicate candles for the same instrument, timeframe, open time and
 source are ignored, so the first write wins. Tickers, order books and trades are
 not stored yet.
 
+### Trading rules and fees (TASK-015A)
+
+`TradingRules` is a snapshot of the price step, quantity step, minimum base
+quantity, minimum quote notional and market status (`open`, `closed`,
+`unknown`) of one instrument on one source. `FeeRates` holds maker and taker
+fee rates as Decimal fractions (`0.0025` is 0.25%) with their origin
+(`account`, `published_schedule`, `estimate`); an estimate does not prove an
+account rate and rebates are out of scope. An unknown rule or fee is `None`,
+never zero or unlimited. `observed_at` is supplied by the caller and is not
+proof that rules were valid at other times.
+
+`app.domain.market.step_rounding` snaps prices to a fixed step with an explicit
+direction, rounds quantities down and checks known minimums separately. It works
+for steps such as `0.05`, is independent of the global Decimal context and
+raises on missing rules, invalid input or a zero result. `TradingRulesProvider`
+in `app.market_data.trading_rules` is the async contract for fetching rules.
+
+Phase A contains only these contracts and helpers: no real Bitvavo rules or
+account fees are fetched yet (TASK-015B), and the helpers approve no orders. A
+candle close remains a reference price, not an executable price. A trade still
+requires current rules, fees, spread, slippage and backend risk validation. See
+[docs/tasks/TASK-015.md](docs/tasks/TASK-015.md).
+
 ## Bitvavo market data
 
 `app.market_data` streams public Bitvavo market data over the standard

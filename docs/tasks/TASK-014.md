@@ -1,6 +1,6 @@
 # TASK-014 – Signalen opslaan en historie-API
 
-Status: in uitvoering.
+Status: afgerond en gecommit.
 
 ## Doel
 Signalen die de engine voor actuele scannertargets maakt, idempotent opslaan in PostgreSQL en

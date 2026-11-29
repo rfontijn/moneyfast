@@ -2,23 +2,25 @@
 
 | Taak | Inhoud | Afhankelijk van | Status |
 | --- | --- | --- | --- |
-| TASK-001 | Repository-initialisatie | – | Afgerond |
-| TASK-002 | Docker Compose-basis | – | Afgerond |
-| TASK-003 | Python-backendbasis | – | Afgerond |
-| TASK-004 | Blazor-frontendbasis | – | Afgerond |
-| TASK-005 | Marktdomeinmodellen | – | Afgerond |
-| TASK-006 | Bitvavo WebSocket-adapter | – | Afgerond |
-| TASK-007 | Candle-aggregatie | – | Afgerond |
-| TASK-008 | API voor historische candles | – | Afgerond |
-| TASK-009 | Engine voor technische indicatoren | – | Afgerond |
-| TASK-010 | Backend-marktscanner | – | Afgerond |
-| TASK-010A | Vervolg genoemd in TASK-010.md | 010 | Onbekend, nog te bepalen |
-| TASK-011 | Strategie-framework en basisstrategie `ema_trend_rsi` | – | Afgerond |
+| TASK-001 | Repository-initialisatie | – | Afgerond en gecommit |
+| TASK-002 | Docker Compose-basis | – | Afgerond en gecommit |
+| TASK-003 | Python-backendbasis | – | Afgerond en gecommit |
+| TASK-004 | Blazor-frontendbasis | – | Afgerond en gecommit |
+| TASK-005 | Marktdomeinmodellen | – | Afgerond en gecommit |
+| TASK-006 | Bitvavo WebSocket-adapter | – | Afgerond en gecommit |
+| TASK-007 | Candle-aggregatie | – | Afgerond en gecommit |
+| TASK-008 | API voor historische candles | – | Afgerond en gecommit |
+| TASK-009 | Engine voor technische indicatoren | – | Afgerond en gecommit |
+| TASK-010 | Backend-marktscanner | – | Afgerond en gecommit |
+| TASK-010A | Vervolg genoemd in TASK-010.md | 010 | Volgens opgave afgerond en gecommit; de taakinhoud en status zijn niet afzonderlijk vastgesteld |
+| TASK-011 | Strategie-framework en basisstrategie `ema_trend_rsi` | – | Afgerond en gecommit |
 | TASK-012 | Signal engine, puur domein | 009, 011 | Afgerond en gecommit |
 | TASK-013 | Latest signals API, alleen-lezen, in geheugen | 010, 012 | Afgerond en gecommit |
-| TASK-014 | Signalen opslaan met Alembic-migratie en een API voor de signaalhistorie | 013 | In uitvoering |
-| TASK-015 | Handelsregels per instrument: tick size, minimale ordergrootte, fees, via de providerabstractie | 005, 006 | Gepland |
-| TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 | Gepland |
+| TASK-014 | Signalen opslaan met Alembic-migratie en een API voor de signaalhistorie | 013 | Afgerond en gecommit |
+| TASK-015 | Handelsregels per instrument: tick size, minimale ordergrootte, fees, via de providerabstractie; afgerond pas als 015A en 015B beide klaar zijn | 005, 006 | In uitvoering |
+| TASK-015A | Provideronafhankelijke modellen voor handelsregels en fees, vaste stapgrootten, exacte afrondingshelpers en een asynchroon providercontract | 005 | In uitvoering |
+| TASK-015B | Echte Bitvavo-marktregels ophalen en normaliseren, na vaststelling van bron, precisiesemantiek, actualiteit en beschikbaarheid van accountfees in de officiële documentatie | 006, 015A | Gepland |
+| TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 (015A en 015B) | Gepland |
 | TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills | 016 | Gepland |
 | TASK-018 | Frontend: signaaldashboard met realtime updates via SignalR, via .NET | 013 | Gepland |
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Gepland |

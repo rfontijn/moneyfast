@@ -6,7 +6,7 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.domain.market import Instrument
+from app.domain.market import Instrument, InstrumentId, ProviderInstrumentMapping
 from app.infrastructure.persistence import InstrumentRepository
 
 logger = logging.getLogger(__name__)
@@ -48,3 +48,24 @@ class RepositoryInstrumentResolver:
                 else:
                     instruments[external_id] = instrument
         return ResolvedMarkets(instruments=instruments, unknown=tuple(unknown))
+
+
+class ProviderMappingLookup(Protocol):
+    """Finds the explicit provider mapping of an instrument; ``None`` when there is none."""
+
+    async def get_mapping(
+        self, instrument_id: InstrumentId, source: str
+    ) -> ProviderInstrumentMapping | None: ...
+
+
+class RepositoryProviderMappingLookup:
+    """Never derives a provider market from a symbol: only stored mappings count."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def get_mapping(
+        self, instrument_id: InstrumentId, source: str
+    ) -> ProviderInstrumentMapping | None:
+        async with self._session_factory() as session:
+            return await InstrumentRepository(session).get_provider_mapping(instrument_id, source)

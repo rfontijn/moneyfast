@@ -292,7 +292,7 @@ silently. Duplicate candles for the same instrument, timeframe, open time and
 source are ignored, so the first write wins. Tickers, order books and trades are
 not stored yet.
 
-### Trading rules and fees (TASK-015A)
+### Trading rules and fees (TASK-015)
 
 `TradingRules` is a snapshot of the price step, quantity step, minimum base
 quantity, minimum quote notional and market status (`open`, `closed`,
@@ -309,11 +309,44 @@ for steps such as `0.05`, is independent of the global Decimal context and
 raises on missing rules, invalid input or a zero result. `TradingRulesProvider`
 in `app.market_data.trading_rules` is the async contract for fetching rules.
 
-Phase A contains only these contracts and helpers: no real Bitvavo rules or
-account fees are fetched yet (TASK-015B), and the helpers approve no orders. A
-candle close remains a reference price, not an executable price. A trade still
-requires current rules, fees, spread, slippage and backend risk validation. See
-[docs/tasks/TASK-015.md](docs/tasks/TASK-015.md).
+Phase A contains only these contracts and helpers, and the helpers approve no
+orders. A candle close remains a reference price, not an executable price. A
+trade still requires current rules, fees, spread, slippage and backend risk
+validation. See [docs/tasks/TASK-015.md](docs/tasks/TASK-015.md).
+
+#### Bitvavo trading rules (TASK-015B)
+
+`BitvavoTradingRulesProvider` (build it with
+`create_bitvavo_trading_rules_provider`) fetches current public market rules on
+request with the WebSocket action
+[`getMarkets`](https://docs.bitvavo.com/docs/websocket-api/get-markets/). It uses
+no API key, account data or orders, starts no background task, keeps no cache and
+closes its connection after every request. The instrument is translated only
+through its stored provider mapping, never by symbol.
+
+| Bitvavo field | `TradingRules` | Meaning |
+|---|---|---|
+| `tickSize` | `price_step` | A price must be a multiple of the tick size ([v2.12.0](https://docs.bitvavo.com/releases/v2.12.0/)) |
+| `quantityDecimals` (n) | `quantity_step` = 10^-n | An amount has at most n decimals |
+| `minOrderInBaseAsset` | `minimum_base_quantity` | Minimum base amount of an order |
+| `minOrderInQuoteAsset` | `minimum_quote_notional` | Minimum quote amount of an order |
+| `status` | `market_status` | `trading` is open, `halted` is closed, anything else (`auction`, `auctionMatching`, new values) is unknown |
+
+The deprecated `pricePrecision` (significant digits, now always `null`) is
+never used as a step. Maximums, `notionalDecimals`, `orderTypes` and
+`feeCategory` are not mapped. A missing or `null` rule stays `None`; a malformed,
+zero or negative value, a missing mapping, a different or conflicting market, an
+error response, rate limiting (`errorCode` 105 or HTTP 429), a timeout or a
+network error raises `TradingRulesUnavailableError`. Raw payloads are never
+logged. `observed_at` is the UTC time after the response arrived; it does not
+prove that the rules were valid earlier or are still valid.
+
+No fees are fetched. Bitvavo's maker and taker rates depend on the account's fee
+category and trading volume and are only available through authenticated
+endpoints ([Get market fees](https://docs.bitvavo.com/docs/rest-api/get-market-fees/));
+the public schedule on [bitvavo.com/en/fees](https://bitvavo.com/en/fees) does
+not prove an account rate. An unknown fee stays unknown, never 0%. Current rules
+are still not an executable price and not a risk approval.
 
 ## Bitvavo market data
 

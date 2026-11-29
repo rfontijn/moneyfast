@@ -1,7 +1,7 @@
 # TASK-015 – Handelsregels en fees per instrument
 
-Status: in uitvoering. Fase 015A is in uitvoering, fase 015B is gepland. TASK-015 is pas
-afgerond als beide fasen klaar zijn. TASK-016 hangt af van de volledige TASK-015.
+Status: in uitvoering. Fase 015A is afgerond en gecommit, fase 015B is in uitvoering. TASK-015
+is pas afgerond als beide fasen klaar zijn. TASK-016 hangt af van de volledige TASK-015.
 
 ## Doel
 Handelsregels (prijsstap, hoeveelheidsstap, minima en marktstatus) en maker- en taker-fees per
@@ -10,9 +10,9 @@ instrument provideronafhankelijk vastleggen, met exacte rekenhelpers. Daarmee ku
 van een markt. Een candle-close blijft een referentieprijs, geen uitvoerbare prijs.
 
 ## Fasering
-- **015A (deze opdracht):** provideronafhankelijke modellen, vaste stapgrootten, exacte
+- **015A (afgerond en gecommit):** provideronafhankelijke modellen, vaste stapgrootten, exacte
   afrondingshelpers en een asynchroon providercontract. Geen echte providerimplementatie.
-- **015B (later, buiten 015A):** echte Bitvavo-marktregels ophalen en normaliseren. Vooraf
+- **015B (in uitvoering):** echte Bitvavo-marktregels ophalen en normaliseren. Vooraf
   worden tegen de officiële documentatie vastgesteld: de bron, de precisiesemantiek (vaste stap
   of bijvoorbeeld significante cijfers), de actualiteit en de beschikbaarheid van
   accountafhankelijke fees. Er wordt niet verondersteld dat Bitvavo een vaste stap gebruikt.
@@ -96,8 +96,96 @@ Regels:
 - Unit-tests in `backend/tests/test_trading_rules.py`, zonder netwerk, database of klok.
 
 ## Bekende beperkingen
-- Er worden nog geen echte Bitvavo-regels of accountfees opgehaald; dat volgt in 015B.
+- Er worden geen accountfees opgehaald; zie 015B.
 - Alleen vaste stappen worden ondersteund; andere precisiesemantiek volgt pas als die is
   vastgesteld.
 - Voor een trade blijven actuele regels, fees, spread, slippage en backend-riskvalidatie
   verplicht.
+
+## 015B – Bitvavo-marktregels
+
+### Officiële bron (geraadpleegd op 2026-11-29)
+- Get markets, WebSocket-actie `getMarkets`:
+  https://docs.bitvavo.com/docs/websocket-api/get-markets/ (gelijk aan REST `GET /markets`,
+  https://docs.bitvavo.com/docs/rest-api/get-markets/). Publiek, zonder authenticatie,
+  1 rate-limit-weight-punt.
+- Release v2.8.0 (`quantityDecimals`, `notionalDecimals`, `tickSize`, `maxOpenOrders`,
+  `feeCategory` en de statussen): https://docs.bitvavo.com/releases/v2.8.0/
+- Release v2.12.0 (tick-size-validatie; `pricePrecision` altijd `null`):
+  https://docs.bitvavo.com/releases/v2.12.0/
+- Rate limits: https://docs.bitvavo.com/docs/rate-limits/; foutcodes:
+  https://docs.bitvavo.com/docs/errors/
+- Fees: https://docs.bitvavo.com/docs/rest-api/get-market-fees/ en
+  https://docs.bitvavo.com/docs/websocket-api/get-account-fees/
+
+De pagina's zijn via een webzoekdienst geraadpleegd. Een directe download van docs.bitvavo.com
+gaf HTTP 403. De veldbeschrijvingen hieronder komen uit de geïndexeerde inhoud van die
+officiële pagina's.
+
+### Velden en betekenis
+| Veld | Officiële betekenis | Mapping |
+|---|---|---|
+| `status` | `trading`: open voor handel. `halted`: gesloten, orders aanmaken, wijzigen of annuleren kan niet. `auction`: overgang van gesloten naar open, zonder matching. `auctionMatching`: de openingsprijs wordt berekend. | `trading` → `open`, `halted` → `closed`; `auction`, `auctionMatching`, onbekende waarden en ontbrekend → `unknown` |
+| `tickSize` (string) | Kleinste prijsstap; een prijs moet een veelvoud van de tick size zijn, anders volgt een fout. | `price_step` (vaste stap) |
+| `quantityDecimals` (integer) | Maximaal aantal decimalen in de hoeveelheid (`amount`) van een order. | `quantity_step` = 10^-n: "hooguit n decimalen" is exact "een veelvoud van 10^-n" |
+| `minOrderInBaseAsset` (string) | Minimale hoeveelheid basisvaluta voor een order. | `minimum_base_quantity` |
+| `minOrderInQuoteAsset` (string) | Minimaal bedrag in quotevaluta voor een order. | `minimum_quote_notional` |
+| `pricePrecision` | Deprecated: aantal significante cijfers; geeft nu altijd `null`. | Niet gebruikt; significante cijfers zijn geen vaste stap |
+| `notionalDecimals`, `maxOrderIn*`, `maxOpenOrders`, `orderTypes`, `feeCategory` | Overige marktmetadata | Niet gemapt; buiten het 015A-model |
+
+De voorbeelden in de documentatie tonen `quantityDecimals` als integer (WebSocket) en als
+string (REST-voorbeeld). Beide vormen worden exact geaccepteerd, maar alleen als het een geheel
+getal van 0 tot en met 40 is.
+
+### Implementatie
+- `BitvavoTradingRulesProvider` in `app/market_data/providers/bitvavo/trading_rules.py`
+  implementeert `TradingRulesProvider`. `create_bitvavo_trading_rules_provider` bouwt hem met
+  de bestaande `WebsocketsTransport`, `bitvavo_ws_url` en `bitvavo_connect_timeout_seconds`.
+  Er is geen nieuwe dependency; httpx blijft een dev-dependency.
+- Het instrument wordt vertaald via `ProviderMappingLookup`
+  (`RepositoryProviderMappingLookup` op `InstrumentRepository.get_provider_mapping`). Er is
+  geen fallback op symbolen. De bron en het instrument van de mapping worden gecontroleerd.
+- Per aanroep wordt één verbinding geopend. Daarover gaat één
+  `{"action": "getMarkets", "requestId": n, "market": ...}`. De verbinding wordt altijd
+  gesloten, ook bij fouten en annulering; annulering wordt doorgegeven. Connect en respons
+  hebben elk een eigen begrensde timeout. De connect draait als eigen taak: komt een verbinding
+  net na een connect-timeout of annulering alsnog tot stand, dan wordt die alsnog gesloten. De
+  provider wacht daar hooguit de connect-timeout op. Komt de verbinding pas later, of komt er
+  tijdens het opruimen een tweede annulering, dan sluit een done-callback op de connect-taak
+  de verbinding zodra die ontstaat. Er is geen cache, achtergrondtaak of verouderde fallback.
+- Getallen worden exact als Decimal gelezen (string, `parse_float=Decimal`), zonder float en
+  onafhankelijk van de globale context. JSON-getallen in plaats van strings worden geweigerd.
+- `observed_at` is de UTC-tijd direct na ontvangst. Het bewijst niet dat de regels eerder
+  geldig waren of nog steeds gelden.
+- Een ontbrekend of `null` veld blijft `None`. Een aanwezig maar ongeldig veld (geen exacte
+  decimale string, nul of negatief) maakt de hele respons ongeldig. Hetzelfde geldt voor een
+  ontbrekende mapping, een andere markt, tegenstrijdige duplicaten, een foutrespons,
+  rate limiting (`errorCode` 105 of HTTP 429 bij de handshake), een timeout of een
+  netwerkfout. In al die gevallen volgt een `TradingRulesUnavailableError`.
+- Logregels bevatten alleen reden, provider en markt, nooit ruwe payloads of credentials.
+
+### Fees
+- Bitvavo-fees zijn accountafhankelijk: ze hangen af van de feecategorie van de markt en het
+  handelsvolume van het account. Ze zijn alleen via geauthenticeerde endpoints beschikbaar
+  (Get market fees en Get account fees).
+- Het publieke feeschema (https://bitvavo.com/en/fees) en `feeCategory` bewijzen geen
+  accounttarief.
+- In 015B worden geen fees opgehaald en geen standaardtarieven toegevoegd. Een onbekende fee
+  blijft onbekend, nooit 0%.
+
+### Acceptatiecriteria 015B
+- Tests in `backend/tests/test_bitvavo_trading_rules.py` met synthetische responses volgens de
+  documentatie, een fake transport en een fake mapping, zonder netwerk of exchange-account.
+- Gedekt: geslaagde mapping, exacte Decimal-minima, onbekende status, niet-representeerbare
+  precisie als `None`, ontbrekende mapping, verkeerde markt, ongeldige payload, timeout,
+  rate limiting en het sluiten van de verbinding.
+
+### Beperkingen 015B
+- De semantiek is ontleend aan de documentatie en niet live tegen Bitvavo geverifieerd.
+- `auction` en `auctionMatching` worden `unknown`, omdat het model geen tussentoestand kent.
+- `notionalDecimals` en de maximums vallen buiten het 015A-model en worden niet gebruikt.
+- Een minimum van `0` wordt als ongeldig behandeld. De documentatie zegt niet of `0`
+  "geen minimum" betekent.
+- `RepositoryProviderMappingLookup` heeft geen eigen test; hij delegeert alleen aan de
+  bestaande `InstrumentRepository.get_provider_mapping`.
+- Actuele regels zijn geen uitvoerbare prijs en geen risk-goedkeuring.

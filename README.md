@@ -9,7 +9,8 @@ market data and a read-only scanner, but no live execution or autonomous trading
   interaction. Interactive server rendering is available for future real-time
   UI features.
 - `backend`: Python 3.14 FastAPI modular monolith. It owns market data and the
-  scanner; the versioned HTTP API exposes health, market-data and scanner endpoints.
+  scanner; the versioned HTTP API exposes health, market-data, scanner and signals
+  endpoints.
 - `docker-compose.yml`: runtime services for the frontend, backend, and
   PostgreSQL. The default development override adds source mounts and reload.
 - `.github`: shared Copilot instructions and CI workflow.
@@ -18,8 +19,8 @@ The frontend uses a typed server-side client to check backend health and
 renders a status dashboard. The backend uses SQLAlchemy and an async PostgreSQL
 driver with request-scoped sessions. Provider-independent market domain models
 live in `backend/app/domain/market`; their persistence (instruments, provider
-mappings and finalized candles) lives in `backend/app/infrastructure/persistence`
-with Alembic revision `0001`. The optional Bitvavo provider consumes public data;
+mappings, finalized candles and signals) lives in `backend/app/infrastructure/persistence`
+with Alembic revisions `0001` and `0002`. The optional Bitvavo provider consumes public data;
 trading persistence remains future work.
 
 ## Docker development
@@ -260,6 +261,7 @@ docker compose exec -T backend python -m alembic current
 Rebuild runtime images after adding revisions. Migrations are an explicit
 operation, not performed automatically during API startup. Revision `0001`
 creates `instruments`, `instrument_provider_mappings` and `ohlcv_candles`.
+Revision `0002` creates `signals`.
 
 ## Market domain
 
@@ -712,31 +714,84 @@ and supports LONG only. All arithmetic uses Decimal in its own context
 (34 digits, `ROUND_HALF_EVEN`), independent of the caller's context:
 
 - reference entry = candle close;
-- `risk_per_unit = atr_stop_multiplier * atr_14` (default multiplier 1.5);
+- `risk_per_unit = round18(atr_stop_multiplier * atr_14)` (default multiplier
+  1.5); a risk that rounds to zero gives `no_signal` with `risk_not_positive`;
 - `stop_loss = entry - risk_per_unit`, which must stay positive;
-- `take_profit = entry + reward_risk_ratio * risk_per_unit` (default ratio 2.0);
-- score components, each clamped to `[0, 1]`:
+- `take_profit = entry + round18(reward_risk_ratio * risk_per_unit)` (default
+  ratio 2.0);
+- score components, each clamped to `[0, 1]` and then rounded with `round18`:
   `trend = (ema_9 - ema_50) / (2 * atr_14)`,
   `volume = (volume / volume_sma_20) / 2` and
   `rsi = 1 - |rsi_14 - 60| / 10`;
-- `technical_score` = mean of the components times 100, rounded half-even to a
-  whole number.
+- `technical_score` = mean of the unrounded components times 100, rounded
+  half-even to a whole number.
+
+`round18` rounds half-even to 18 decimals (`SIGNAL_DECIMAL_PLACES`, equal to
+the `NUMERIC(38, 18)` column scale) for exact storage and reproducibility;
+values with fewer decimals keep their exact form. It is not tick-size rounding,
+which follows in TASK-015. Supporting indicators and configurations are not
+rounded. The levels are then exact: an entry with more than 16 integer digits
+cannot be represented that way and raises a `ValueError`.
 
 The entry is a reference price, not an executable price. The technical score is
 a heuristic, not a probability. A missing indicator, a non-positive `atr_14` or
 stop-loss, or a `none` or unevaluated result gives `no_signal` with explicit
-reasons.
+reasons. Two defensive reasons also exist: `volume_average_not_positive` when
+`volume_sma_20` is not positive, and `price_levels_not_distinct` when the
+rounded reward is zero, so the take-profit equals the entry.
 
 `GET /api/v1/signals/latest` evaluates the latest scanner run with
 `ema_trend_rsi` 1.0.0 and the default signal settings. Only targets in
 `current_ready_targets` with a candle and indicators are evaluated; other
 targets are `not_current` with their validity reasons, plus `scan_data_missing`
-when scan data is absent. Items follow the scan order. It returns the same
-`503` codes as `GET /api/v1/scanner/results`, and Decimals serialize as
-strings. Signals exist only in memory and are lost on restart. There is no
-storage, risk validation or execution. See
-[docs/tasks/TASK-012.md](docs/tasks/TASK-012.md) and
-[docs/tasks/TASK-013.md](docs/tasks/TASK-013.md).
+when scan data is absent. A current target whose candle and indicators fail
+`StrategyInput` validation is `not_current` with `strategy_input_invalid`; a
+target without validity reasons that is missing from `current_ready_targets`
+gets `not_in_current_ready_targets`. Items follow the scan order. It returns the
+same `503` codes as `GET /api/v1/scanner/results`, and Decimals serialize as
+strings. The latest signals are computed on request and are not stored by this
+endpoint; there is no risk validation or execution.
+
+### Signal storage and history
+
+With `SIGNAL_PERSISTENCE_ENABLED=true` (default `false`; Docker Compose forwards
+it; requires `MARKET_SCANNER_ENABLED=true` and Alembic revision `0002`), a background
+recorder polls the scanner once per second. The scan identity comes only from
+the scanner results; the status is a cheap pre-check. For every new `scan_id`
+it builds the latest signals and stores the items with status `signal` in the
+`signals` table, in one transaction per scan. Storage is idempotent: a signal is
+unique per instrument, source, timeframe, candle open time, strategy and
+strategy version, and duplicates are counted, not stored again. Each scan is
+attempted exactly once and is not retried. A storage failure is logged as
+`signals.persist_failed`, and any other poll failure (including reading the
+scanner) as `signals.poll_failed`, both with only the error type; the recorder
+keeps polling. Success is logged as `signals.persisted` with the inserted,
+duplicate and rejected counts.
+
+Prices, risk per unit and score components use `NUMERIC(38, 18)`. Every row is
+checked before insert: a signal that would be rounded or violate a table check
+is skipped and logged as `signals.persist_rejected` with its instrument and
+reason, while the other signals of the scan are stored. Configurations and
+supporting indicators are stored as JSON with Decimals as strings.
+
+`GET /api/v1/signals/history` returns stored signals with
+`from <= signal_time < to`, ordered by signal time, source, strategy and
+version. `instrument_id`, `timeframe`, `from`, `to` and the optional `source`
+follow the candle endpoint's rules and error codes, including the 404 for an
+unknown instrument and the maximum range of 10,080 intervals. `limit` is 1 to
+500 (default 500); `strategy_id` is optional. The response contains `from`,
+`to`, `limit`, `items`, `has_more` and `next_from`; pass `next_from` as `from`
+to fetch the next page. A page never splits signals with the same signal time;
+if more than `limit` signals share one signal time, the request returns `422`.
+Decimals serialize as strings; read values carry the column scale of 18
+decimals.
+
+Limitations: no retention or cleanup, `no_signal` and `not_current` results are
+not stored, missed scans are not backfilled, and the recorder is process-local:
+run one recorder per deployment. Signals are not risk-validated and nothing is
+executed. See [docs/tasks/TASK-012.md](docs/tasks/TASK-012.md),
+[docs/tasks/TASK-013.md](docs/tasks/TASK-013.md) and
+[docs/tasks/TASK-014.md](docs/tasks/TASK-014.md).
 
 ## Checks
 

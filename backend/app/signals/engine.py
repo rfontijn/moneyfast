@@ -5,6 +5,7 @@ from decimal import (
     Context,
     Decimal,
     DivisionByZero,
+    Inexact,
     InvalidOperation,
     Overflow,
 )
@@ -25,6 +26,10 @@ from app.strategies.models import (
 )
 
 SIGNAL_DECIMAL_PRECISION = 34
+# Equal to NUMERIC_SCALE of the signals table (app.infrastructure.persistence). Defined here,
+# not imported, so the domain does not depend on infrastructure; keep both values in sync.
+SIGNAL_DECIMAL_PLACES = 18
+_QUANTUM = Decimal(1).scaleb(-SIGNAL_DECIMAL_PLACES)
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
 _TWO = Decimal(2)
@@ -51,7 +56,18 @@ def _clamp_unit(value: Decimal) -> Decimal:
     return value
 
 
-def compute_score_components(
+def round_to_signal_places(value: Decimal, ctx: Context) -> Decimal:
+    """Round half-even to at most 18 decimals; shorter values keep their exact form.
+
+    This makes stored values exact and reproducible. It is not tick-size rounding.
+    """
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent >= -SIGNAL_DECIMAL_PLACES:
+        return value
+    return value.quantize(_QUANTUM, rounding=ROUND_HALF_EVEN, context=ctx)
+
+
+def _clamped_components(
     *,
     ema_9: Decimal,
     ema_50: Decimal,
@@ -60,6 +76,7 @@ def compute_score_components(
     volume_sma_20: Decimal,
     atr_14: Decimal,
 ) -> ScoreComponents:
+    """Components clamped to ``[0, 1]`` at full signal precision (not yet rounded)."""
     if atr_14 <= 0 or volume_sma_20 <= 0:
         raise ValueError("atr_14 and volume_sma_20 must be greater than 0")
     ctx = signal_context()
@@ -70,6 +87,37 @@ def compute_score_components(
         trend=_clamp_unit(trend),
         volume=_clamp_unit(relative_volume),
         rsi=_clamp_unit(rsi),
+    )
+
+
+def _rounded_components(components: ScoreComponents) -> ScoreComponents:
+    ctx = signal_context()
+    return ScoreComponents(
+        trend=round_to_signal_places(components.trend, ctx),
+        volume=round_to_signal_places(components.volume, ctx),
+        rsi=round_to_signal_places(components.rsi, ctx),
+    )
+
+
+def compute_score_components(
+    *,
+    ema_9: Decimal,
+    ema_50: Decimal,
+    rsi_14: Decimal,
+    volume: Decimal,
+    volume_sma_20: Decimal,
+    atr_14: Decimal,
+) -> ScoreComponents:
+    """Clamped components, each rounded half-even to at most 18 decimals."""
+    return _rounded_components(
+        _clamped_components(
+            ema_9=ema_9,
+            ema_50=ema_50,
+            rsi_14=rsi_14,
+            volume=volume,
+            volume_sma_20=volume_sma_20,
+            atr_14=atr_14,
+        )
     )
 
 
@@ -150,16 +198,29 @@ class SignalEngine:
         config = self._config
         ctx = signal_context()
         entry = candle.close
-        risk_per_unit = ctx.multiply(config.atr_stop_multiplier, atr_14)
+        risk_per_unit = round_to_signal_places(
+            ctx.multiply(config.atr_stop_multiplier, atr_14), ctx
+        )
+        if risk_per_unit <= 0:
+            return _no_signal("risk_not_positive")
+        # Entry and rounded risk have at most 18 decimals, so both levels are exact unless
+        # they exceed the 34-digit precision; that is rejected rather than rounded.
+        ctx.clear_flags()
         stop_loss = ctx.subtract(entry, risk_per_unit)
+        if ctx.flags[Inexact]:
+            raise ValueError("stop_loss cannot be represented exactly at signal precision")
         if stop_loss <= 0:
             return _no_signal("stop_loss_not_positive")
-        take_profit = ctx.add(entry, ctx.multiply(config.reward_risk_ratio, risk_per_unit))
-        # Rounding at 34 digits can collapse a very small risk onto the entry price.
+        reward = round_to_signal_places(ctx.multiply(config.reward_risk_ratio, risk_per_unit), ctx)
+        ctx.clear_flags()
+        take_profit = ctx.add(entry, reward)
+        if ctx.flags[Inexact]:
+            raise ValueError("take_profit cannot be represented exactly at signal precision")
+        # A reward that rounds to zero leaves the take-profit on the entry price.
         if not stop_loss < entry < take_profit:
             return _no_signal("price_levels_not_distinct")
 
-        components = compute_score_components(
+        clamped = _clamped_components(
             ema_9=ema_9,
             ema_50=ema_50,
             rsi_14=rsi_14,
@@ -167,7 +228,9 @@ class SignalEngine:
             volume_sma_20=volume_sma_20,
             atr_14=atr_14,
         )
-        score = compute_technical_score(components)
+        # The score uses the unrounded components; the signal stores the rounded ones.
+        components = _rounded_components(clamped)
+        score = compute_technical_score(clamped)
         supporting = (
             ("ema_9", ema_9),
             ("ema_20", ema_20),

@@ -39,6 +39,9 @@ class JsonFormatter(logging.Formatter):
             "timeframe",
             "open_time",
             "scan_id",
+            "inserted",
+            "duplicates",
+            "rejected",
         ):
             if hasattr(record, name):
                 payload[name] = getattr(record, name)

@@ -10,6 +10,7 @@ from app.strategies.models import (
     StrategyEvaluation,
     StrategyInput,
 )
+from app.strategies.registry import config_type_for
 
 __all__ = [
     "ConditionResult",
@@ -21,4 +22,5 @@ __all__ = [
     "StrategyDirection",
     "StrategyEvaluation",
     "StrategyInput",
+    "config_type_for",
 ]

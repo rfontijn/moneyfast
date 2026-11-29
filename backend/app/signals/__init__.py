@@ -5,6 +5,7 @@ scanner results and is imported explicitly.
 """
 
 from app.signals.engine import (
+    SIGNAL_DECIMAL_PLACES,
     SIGNAL_DECIMAL_PRECISION,
     SignalEngine,
     compute_score_components,
@@ -21,6 +22,7 @@ from app.signals.models import (
 )
 
 __all__ = [
+    "SIGNAL_DECIMAL_PLACES",
     "SIGNAL_DECIMAL_PRECISION",
     "SUPPORTING_INDICATORS",
     "ScoreComponents",

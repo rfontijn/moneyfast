@@ -14,9 +14,9 @@
 | TASK-010 | Backend-marktscanner | – | Afgerond |
 | TASK-010A | Vervolg genoemd in TASK-010.md | 010 | Onbekend, nog te bepalen |
 | TASK-011 | Strategie-framework en basisstrategie `ema_trend_rsi` | – | Afgerond |
-| TASK-012 | Signal engine, puur domein | 009, 011 | In uitvoering (samen met 013) |
-| TASK-013 | Latest signals API, alleen-lezen, in geheugen | 010, 012 | In uitvoering (samen met 012) |
-| TASK-014 | Signalen opslaan met Alembic-migratie en een API voor de signaalhistorie | 013 | Gepland |
+| TASK-012 | Signal engine, puur domein | 009, 011 | Afgerond en gecommit |
+| TASK-013 | Latest signals API, alleen-lezen, in geheugen | 010, 012 | Afgerond en gecommit |
+| TASK-014 | Signalen opslaan met Alembic-migratie en een API voor de signaalhistorie | 013 | In uitvoering |
 | TASK-015 | Handelsregels per instrument: tick size, minimale ordergrootte, fees, via de providerabstractie | 005, 006 | Gepland |
 | TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 | Gepland |
 | TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills | 016 | Gepland |

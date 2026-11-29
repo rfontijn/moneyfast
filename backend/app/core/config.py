@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     market_scanner_targets: tuple[ScannerWatchTarget, ...] = ()
     market_scanner_timeframes: Annotated[tuple[TimeFrame, ...], NoDecode] = (TimeFrame.M1,)
 
+    # Stores signals of current scanner targets; requires the scanner.
+    signal_persistence_enabled: bool = False
+
     @property
     def database_url(self) -> URL:
         return URL.create(
@@ -179,6 +182,12 @@ class Settings(BaseSettings):
                 > MAX_CANDLE_AGE_SECONDS
             ):
                 raise ValueError("Scanner settlement and candle age may not exceed 120 seconds")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_signal_persistence(self) -> Self:
+        if self.signal_persistence_enabled and not self.market_scanner_enabled:
+            raise ValueError("SIGNAL_PERSISTENCE_ENABLED requires MARKET_SCANNER_ENABLED")
         return self
 
 

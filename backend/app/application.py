@@ -14,6 +14,7 @@ from app.core.logging import configure_logging
 from app.infrastructure.database import Database
 from app.market_data.service import create_market_data_service
 from app.scanner.runtime import create_scanner
+from app.signals.recorder import create_signal_recorder
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.market_data = market_data
         scanner = create_scanner(settings, database.session_factory, market_data)
         app.state.scanner = scanner
+        recorder = create_signal_recorder(settings, scanner, database.session_factory)
+        app.state.signal_recorder = recorder
         logger.info(
             "Application started",
             extra={"event": "application_started", "environment": settings.app_environment},
@@ -38,19 +41,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Providers connect in the background; startup never waits for an exchange.
             await market_data.start()
             await scanner.start()
+            await recorder.start()
             yield
         finally:
             try:
-                await scanner.stop()
+                await recorder.stop()
             finally:
-                del app.state.scanner
+                del app.state.signal_recorder
                 try:
-                    await market_data.stop()
+                    await scanner.stop()
                 finally:
-                    del app.state.market_data
-                    await database.dispose()
-                    del app.state.database
-                    logger.info("Application stopped", extra={"event": "application_stopped"})
+                    del app.state.scanner
+                    try:
+                        await market_data.stop()
+                    finally:
+                        del app.state.market_data
+                        await database.dispose()
+                        del app.state.database
+                        logger.info("Application stopped", extra={"event": "application_stopped"})
 
     development = settings.app_environment == "Development"
     app = FastAPI(

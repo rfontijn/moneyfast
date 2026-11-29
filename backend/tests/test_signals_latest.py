@@ -75,6 +75,7 @@ def make_result(
     instrument_id: InstrumentId,
     *,
     macd_histogram: Decimal = Decimal("0.5"),
+    atr_14: Decimal = Decimal("2"),
     with_candle: bool = True,
     with_indicators: bool = True,
 ) -> MarketScanResult:
@@ -106,7 +107,7 @@ def make_result(
         rsi_14=Decimal("60"),
         macd_histogram=macd_histogram,
         volume_sma_20=Decimal("10"),
-        atr_14=Decimal("2"),
+        atr_14=atr_14,
     )
     return MarketScanResult(
         target=ScanTarget(instrument_id=instrument_id, source=SOURCE, timeframe=TimeFrame.M1),
@@ -239,3 +240,62 @@ def test_items_follow_run_order_deterministically() -> None:
         LatestSignalStatus.NO_SIGNAL,
     ]
     assert build_latest_signals(results, strategy, engine) == first
+
+
+def test_current_target_with_invalid_strategy_input_is_not_evaluated() -> None:
+    strategy = RecordingStrategy()
+    result = make_result(BTC)
+    assert result.candle is not None
+    open_candle = result.candle.model_copy(update={"is_final": False})
+    results = make_results([(result.model_copy(update={"candle": open_candle}), ())])
+
+    (item,) = build_latest_signals(results, strategy, SignalEngine()).items
+
+    assert item.status is LatestSignalStatus.NOT_CURRENT
+    assert item.reasons == ("strategy_input_invalid",)
+    assert item.evaluation is None
+    assert strategy.calls == []
+
+
+def test_target_missing_from_current_ready_targets_is_not_current() -> None:
+    strategy = RecordingStrategy()
+    results = make_results([(make_result(BTC), ())]).model_copy(
+        update={"current_ready_targets": ()}
+    )
+
+    (item,) = build_latest_signals(results, strategy, SignalEngine()).items
+
+    assert item.status is LatestSignalStatus.NOT_CURRENT
+    assert item.reasons == ("not_in_current_ready_targets",)
+    assert strategy.calls == []
+
+
+def test_validity_must_have_one_entry_per_result() -> None:
+    results = make_results([(make_result(BTC), ())]).model_copy(update={"validity": ()})
+
+    with pytest.raises(ValueError, match="one entry per run result"):
+        build_latest_signals(results, EmaTrendRsiStrategy(), SignalEngine())
+
+
+def test_validity_must_follow_the_run_order() -> None:
+    results = make_results([(make_result(BTC), ()), (make_result(ETH), ())])
+    reordered = results.model_copy(update={"validity": tuple(reversed(results.validity))})
+
+    with pytest.raises(ValueError, match="order of the run results"):
+        build_latest_signals(reordered, EmaTrendRsiStrategy(), SignalEngine())
+
+
+def test_latest_signal_equals_the_rounded_engine_signal() -> None:
+    result = make_result(BTC, atr_14=Decimal("1.234567890123456789012345"))
+    assert result.candle is not None and result.indicators is not None
+    strategy_input = StrategyInput(candle=result.candle, indicators=result.indicators)
+    strategy = EmaTrendRsiStrategy()
+    engine = SignalEngine()
+    expected = engine.generate(strategy_input, strategy.evaluate(strategy_input)).signal
+    assert expected is not None
+
+    (item,) = build_latest_signals(make_results([(result, ())]), strategy, engine).items
+
+    assert item.signal == expected
+    assert item.signal.model_dump_json() == expected.model_dump_json()
+    assert item.signal.risk_per_unit == Decimal("1.851851835185185184")

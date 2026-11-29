@@ -1,6 +1,6 @@
 # TASK-012 – Signal engine
 
-Status: in uitvoering (samen met TASK-013).
+Status: afgerond en gecommit.
 
 ## Doel
 Een `StrategyEvaluation` met richting `LONG` omzetten naar een traceerbaar signaal met een
@@ -42,16 +42,29 @@ orders uit en doet geen risk-validatie.
 - Richting `none`: `no_signal` met `direction_none`.
 - Ontbrekende indicator: `no_signal` met `indicator_missing:<naam>`, bijvoorbeeld voor `atr_14`.
 - `atr_14 ≤ 0`: `no_signal` met `atr_not_positive`.
-- Entry = `candle.close`; `risk_per_unit` = `atr_stop_multiplier × atr_14`.
-- `stop_loss` = entry − `risk_per_unit`; bij `stop_loss ≤ 0` volgt `no_signal` met
-  `stop_loss_not_positive`.
-- `take_profit` = entry + `reward_risk_ratio × risk_per_unit`.
-- Score-componenten, elk begrensd op [0,1]:
+- `volume_sma_20 ≤ 0`: `no_signal` met `volume_average_not_positive` (defensief; `ema_trend_rsi`
+  geeft dan geen `LONG`).
+- Entry = `candle.close`.
+- Afronding op 18 decimalen (`SIGNAL_DECIMAL_PLACES`, gelijk aan de kolomschaal van de tabel
+  `signals`) met `ROUND_HALF_EVEN` in de eigen context, voor exacte opslag en
+  reproduceerbaarheid. Alleen waarden met meer dan 18 decimalen worden afgerond; kortere waarden
+  behouden hun exacte notatie. Dit is geen afronding op tick size; die volgt in TASK-015.
+- `risk_per_unit` = afgerond(`atr_stop_multiplier × atr_14`); bij `risk_per_unit ≤ 0` (bijvoorbeeld
+  een ATR die naar 0 afrondt) volgt `no_signal` met `risk_not_positive`.
+- `stop_loss` = entry − `risk_per_unit`. Dat is exact, omdat beide hoogstens 18 decimalen hebben.
+  Past het resultaat niet exact in 34 cijfers (een entry met meer dan 16 cijfers vóór de komma),
+  dan volgt een `ValueError`. Bij `stop_loss ≤ 0` volgt `no_signal` met `stop_loss_not_positive`.
+- `take_profit` = entry + afgerond(`reward_risk_ratio × risk_per_unit`), met dezelfde
+  exactheidscontrole.
+- Rondt de opbrengst naar 0 af, zodat de take-profit samenvalt met de entry, dan volgt
+  `no_signal` met `price_levels_not_distinct`.
+- Score-componenten, elk begrensd op [0,1] en daarna afgerond op 18 decimalen:
   - trend = (`ema_9` − `ema_50`) / (2 × `atr_14`);
   - volume = (`volume` / `volume_sma_20`) / 2;
   - rsi = 1 − |`rsi_14` − 60| / 10.
-- `technical_score` = gemiddelde van de componenten × 100, afgerond op een geheel getal met
-  `ROUND_HALF_EVEN`.
+- `technical_score` = gemiddelde van de onafgeronde componenten × 100, afgerond op een geheel getal
+  met `ROUND_HALF_EVEN`.
+- `supporting_indicators` en de configuraties worden niet afgerond.
 - Alle berekeningen in Decimal binnen een eigen context (34 cijfers, `ROUND_HALF_EVEN`),
   onafhankelijk van de globale context. Geen float.
 - Dezelfde input geeft altijd exact dezelfde uitkomst.

@@ -116,3 +116,21 @@ def test_scanner_candle_age_budget_is_enforced_only_when_enabled(settings: Setti
         candle_flush_interval_seconds=300,
     )
     assert disabled.market_scanner_enabled is False
+
+
+def test_signal_persistence_is_disabled_by_default(settings: Settings) -> None:
+    assert settings.signal_persistence_enabled is False
+
+
+def test_signal_persistence_requires_the_scanner(settings: Settings) -> None:
+    with pytest.raises(ValidationError, match="SIGNAL_PERSISTENCE_ENABLED requires"):
+        configured(settings, signal_persistence_enabled=True)
+
+    enabled = configured(
+        settings,
+        signal_persistence_enabled=True,
+        market_scanner_enabled=True,
+        market_scanner_targets=(target(),),
+        candle_aggregation_enabled=True,
+    )
+    assert enabled.signal_persistence_enabled is True

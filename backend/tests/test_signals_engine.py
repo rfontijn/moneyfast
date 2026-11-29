@@ -301,3 +301,113 @@ def test_explanation_names_reference_price_and_heuristic_score() -> None:
     assert "a reference price, not an executable price" in explanation
     assert "heuristic score, not a probability" in explanation
     assert explanation == signal_of(generate()).explanation
+
+
+def generate_with_long_evaluation(
+    config: SignalConfig | None = None, **overrides: Any
+) -> SignalOutcome:
+    """Pair a LONG evaluation of the base input with a changed input for the same candle."""
+    evaluation = EmaTrendRsiStrategy().evaluate(make_input())
+    assert evaluation.direction is StrategyDirection.LONG
+    return SignalEngine(config).generate(make_input(**overrides), evaluation)
+
+
+def test_non_positive_volume_average_gives_no_signal() -> None:
+    outcome = generate_with_long_evaluation(volume_sma_20=Decimal("0"))
+
+    assert outcome.status is SignalStatus.NO_SIGNAL
+    assert outcome.reasons == ("volume_average_not_positive",)
+
+
+def test_reward_rounding_to_zero_gives_no_signal() -> None:
+    # risk 1.5E-18 rounds half-even to 2E-18; reward 0.1 x 2E-18 rounds to 0.
+    config = SignalConfig(reward_risk_ratio=Decimal("0.1"))
+
+    outcome = generate_with_long_evaluation(config, atr_14=Decimal("1E-18"))
+
+    assert outcome.status is SignalStatus.NO_SIGNAL
+    assert outcome.reasons == ("price_levels_not_distinct",)
+
+
+def test_levels_beyond_signal_precision_are_rejected() -> None:
+    # 1E33 - 0.00015 needs 38 digits: it cannot be exact at 34 digits.
+    entry = Decimal("1" + "0" * 33)
+
+    with pytest.raises(ValueError, match="stop_loss cannot be represented exactly"):
+        generate_with_long_evaluation(close=entry, atr_14=Decimal("0.0001"))
+
+
+def decimals(value: Decimal) -> int:
+    exponent = value.as_tuple().exponent
+    assert isinstance(exponent, int)
+    return max(0, -exponent)
+
+
+def test_levels_and_components_are_rounded_to_18_decimals() -> None:
+    atr = Decimal("1.234567890123456789012345")
+
+    signal = signal_of(generate(atr_14=atr, volume_sma_20=Decimal("9")))
+
+    # 1.5 x atr = 1.8518518351851851835185175 rounds half-even up at the 18th decimal.
+    assert signal.risk_per_unit == Decimal("1.851851835185185184")
+    assert signal.stop_loss == Decimal("103.148148164814814816")
+    # 2.0 x risk = 3.7037036703703703680 is exact at 18 decimals.
+    assert signal.take_profit == Decimal("108.703703670370370368")
+    # (12 / 9) / 2 at 34 digits = 0.6666666666666666666666666666666665.
+    assert signal.score_components == ScoreComponents(
+        trend=Decimal("1"), volume=Decimal("0.666666666666666667"), rsi=Decimal("1")
+    )
+    # Mean of the unrounded components: 88.88..., rounded to 89.
+    assert signal.technical_score == Decimal("89")
+    rounded = (
+        signal.reference_entry_price,
+        signal.stop_loss,
+        signal.take_profit,
+        signal.risk_per_unit,
+        signal.score_components.trend,
+        signal.score_components.volume,
+        signal.score_components.rsi,
+    )
+    assert all(decimals(value) <= 18 for value in rounded)
+    # Supporting indicators keep their full precision.
+    assert dict(signal.supporting_indicators)["atr_14"] == atr
+    assert str(dict(signal.supporting_indicators)["atr_14"]) == str(atr)
+
+
+@pytest.mark.parametrize(
+    ("atr", "risk", "stop_loss", "take_profit"),
+    [
+        # 18th decimal 0 is even: ...0|5 rounds down.
+        (
+            "2.0000000000000000005",
+            "2.000000000000000000",
+            "103.000000000000000000",
+            "109.000000000000000000",
+        ),
+        # 18th decimal 1 is odd: ...1|5 rounds up to ...2.
+        (
+            "2.0000000000000000015",
+            "2.000000000000000002",
+            "102.999999999999999998",
+            "109.000000000000000004",
+        ),
+    ],
+)
+def test_risk_rounds_half_even_at_the_18th_decimal(
+    atr: str, risk: str, stop_loss: str, take_profit: str
+) -> None:
+    config = SignalConfig(atr_stop_multiplier=Decimal("1"), reward_risk_ratio=Decimal("2"))
+
+    signal = signal_of(generate(config, atr_14=Decimal(atr)))
+
+    assert str(signal.risk_per_unit) == risk
+    assert str(signal.stop_loss) == stop_loss
+    assert str(signal.take_profit) == take_profit
+
+
+def test_risk_rounding_to_zero_gives_no_signal() -> None:
+    # 1.5 x 1E-19 = 1.5E-19 rounds to 0 at 18 decimals.
+    outcome = generate(atr_14=Decimal("1E-19"))
+
+    assert outcome.status is SignalStatus.NO_SIGNAL
+    assert outcome.reasons == ("risk_not_positive",)

@@ -1,6 +1,6 @@
 # TASK-013 – Latest signals API
 
-Status: in uitvoering (samen met TASK-012).
+Status: afgerond en gecommit.
 
 ## Doel
 De signal engine toepassen op de laatste scannerresultaten en die via een alleen-lezen endpoint
@@ -28,6 +28,12 @@ tonen. Geen opslag, geen orders en geen risk-validatie.
   geëvalueerd.
 - Elk ander target krijgt `not_current`, zonder evaluatie, met de redenen uit `validity`.
   Ontbreken de candle of de indicatoren, dan komt daar `scan_data_missing` bij.
+- Heeft een target geen redenen in `validity` maar staat het niet in `current_ready_targets`,
+  dan krijgt het `not_current` met `not_in_current_ready_targets`.
+- Weigert `StrategyInput` de candle en indicatoren van een actueel target, dan krijgt het
+  `not_current` met `strategy_input_invalid`.
+- `validity` moet precies één item per resultaat bevatten, in de volgorde van `run.results`;
+  anders volgt een `ValueError`.
 - Een geëvalueerd target krijgt `signal` of `no_signal` volgens `SignalOutcome`, met de redenen
   daaruit.
 - De volgorde van de items volgt `run.results` en is deterministisch.

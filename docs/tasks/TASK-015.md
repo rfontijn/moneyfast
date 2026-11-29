@@ -1,7 +1,7 @@
 # TASK-015 – Handelsregels en fees per instrument
 
-Status: in uitvoering. Fase 015A is afgerond en gecommit, fase 015B is in uitvoering. TASK-015
-is pas afgerond als beide fasen klaar zijn. TASK-016 hangt af van de volledige TASK-015.
+Status: afgerond en gecommit. De fasen 015A en 015B zijn beide afgerond en gecommit. TASK-016
+hangt af van de volledige TASK-015.
 
 ## Doel
 Handelsregels (prijsstap, hoeveelheidsstap, minima en marktstatus) en maker- en taker-fees per
@@ -12,7 +12,7 @@ van een markt. Een candle-close blijft een referentieprijs, geen uitvoerbare pri
 ## Fasering
 - **015A (afgerond en gecommit):** provideronafhankelijke modellen, vaste stapgrootten, exacte
   afrondingshelpers en een asynchroon providercontract. Geen echte providerimplementatie.
-- **015B (in uitvoering):** echte Bitvavo-marktregels ophalen en normaliseren. Vooraf
+- **015B (afgerond en gecommit):** echte Bitvavo-marktregels ophalen en normaliseren. Vooraf
   worden tegen de officiële documentatie vastgesteld: de bron, de precisiesemantiek (vaste stap
   of bijvoorbeeld significante cijfers), de actualiteit en de beschikbaarheid van
   accountafhankelijke fees. Er wordt niet verondersteld dat Bitvavo een vaste stap gebruikt.

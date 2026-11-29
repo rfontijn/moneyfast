@@ -677,6 +677,33 @@ the existing 20-candle volume SMA, which includes that target candle; an
 unavailable indicator or zero denominator has an explicit null reason. Candle
 volume alone does not establish liquidity or an executable price.
 
+## Strategies
+
+`backend/app/strategies/` holds deterministic, stateless strategies. A strategy
+evaluates one finalized candle together with its indicator snapshot and returns
+an analysis (`StrategyEvaluation`). Strategies only analyze: they never create
+signals or execute orders. The module is pure domain code without I/O, clock,
+database or API, and is not yet connected to the scanner. Directions are
+`long` or `none` (spot, LONG-only); there are no scores or probabilities.
+
+Baseline strategy `ema_trend_rsi` 1.0.0 supports only `1m` and uses the defaults
+`rsi_min = 50`, `rsi_max = 70`, `exit_rsi = 75` and `min_relative_volume = 1.0`.
+It returns `long` only when every entry condition passes:
+
+1. `ema_trend`: `ema_9 > ema_20 > ema_50`.
+2. `close_above_ema_20`: `close > ema_20`.
+3. `rsi_band`: `rsi_min <= rsi_14 <= rsi_max`.
+4. `macd_positive`: `macd_histogram > 0`.
+5. `volume_confirmation`: `volume_sma_20 > 0` and
+   `volume >= volume_sma_20 * min_relative_volume`.
+
+`exit_long` is true when at least one exit condition holds: `ema_9 < ema_20`,
+`rsi_14 > exit_rsi` or `close < ema_50`. Exit conditions are informational
+until paper trading exists. A missing required indicator gives
+`insufficient_data`, and another timeframe gives `unsupported_timeframe`. In
+both cases the direction is `none` and `exit_long` is null. No profitability
+is claimed. See [docs/tasks/TASK-011.md](docs/tasks/TASK-011.md).
+
 ## Checks
 
 From the repository root:

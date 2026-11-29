@@ -75,7 +75,7 @@ The prohibition above is a behavioral rule that applies regardless.
 
 - Preserve the modular monolith; avoid premature microservices, unnecessary
   abstractions, complexity and duplicated logic.
-- Backend: Python 3.13, FastAPI, Pydantic, SQLAlchemy 2, PostgreSQL and Alembic.
+- Backend: Python 3.14, FastAPI, Pydantic, SQLAlchemy 2, PostgreSQL and Alembic.
 - Frontend: .NET 10 Blazor Web App, Interactive Server, typed API clients and SignalR.
 - Python owns market data, indicators, strategies, machine learning, signals,
   risk management, backtesting and paper trading.

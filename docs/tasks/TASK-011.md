@@ -1,6 +1,6 @@
 # TASK-011 – Strategie-framework en basisstrategie
 
-Status: in uitvoering.
+Status: afgerond en gecommit.
 
 ## Doel
 Een vaste interface voor deterministische strategieën en één basisstrategie. Een strategie

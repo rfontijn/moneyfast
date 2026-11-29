@@ -16,7 +16,7 @@ project guidance; this agent adds workflow rules on top of it.
 ### Architecture
 
 - ScalpAI is a modular monolith.
-- Backend: Python 3.13 + FastAPI, Pydantic, PostgreSQL with SQLAlchemy 2 and Alembic.
+- Backend: Python 3.14 + FastAPI, Pydantic, PostgreSQL with SQLAlchemy 2 and Alembic.
 - Frontend: Blazor Web App on .NET 10, Interactive Server.
 - Docker Compose for local development.
 - Python owns market data, indicators, strategies, signals, risk, backtesting and paper trading.

@@ -28,7 +28,7 @@ Frontend:
 - Typed API clients
 
 Backend:
-- Python 3.13
+- Python 3.14
 - FastAPI
 - Pydantic
 - SQLAlchemy 2

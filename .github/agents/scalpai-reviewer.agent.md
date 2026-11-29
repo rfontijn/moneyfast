@@ -160,7 +160,7 @@ The user may explicitly limit the review to named files, directories or a descri
 
 ### Architecture
 
-- Modular monolith: Python 3.13 + FastAPI backend, Blazor Web App on .NET 10
+- Modular monolith: Python 3.14 + FastAPI backend, Blazor Web App on .NET 10
   (Interactive Server) frontend, PostgreSQL with SQLAlchemy 2 and Alembic, Docker Compose.
 - Python owns market data, indicators, strategies, signals, risk, backtesting and paper trading.
   Blazor owns the user interface only.

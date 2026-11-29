@@ -8,7 +8,7 @@ market data and a read-only scanner, but no live execution or autonomous trading
 - `frontend/ScalpAI.Web`: .NET 10 Blazor Web App for presentation and user
   interaction. Interactive server rendering is available for future real-time
   UI features.
-- `backend`: Python 3.13 FastAPI modular monolith. It owns market data and the
+- `backend`: Python 3.14 FastAPI modular monolith. It owns market data and the
   scanner; the versioned HTTP API exposes health, market-data and scanner endpoints.
 - `docker-compose.yml`: runtime services for the frontend, backend, and
   PostgreSQL. The default development override adds source mounts and reload.
@@ -110,7 +110,7 @@ access controls are not configured.
 
 ## Development without Docker
 
-Install the .NET 10 SDK and Python 3.13 with pip and venv.
+Install the .NET 10 SDK and Python 3.14 with pip and venv.
 
 From the repository root, start the frontend:
 
@@ -124,7 +124,7 @@ On Windows PowerShell:
 
 ```powershell
 cd backend
-py -3.13 -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
 # Set DATABASE_HOST, DATABASE_NAME, DATABASE_USER, and
@@ -136,7 +136,7 @@ python -m uvicorn app.main:app --reload
 On macOS or Linux, replace the first two Python setup commands with:
 
 ```shell
-python3.13 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 ```
 
@@ -703,6 +703,40 @@ until paper trading exists. A missing required indicator gives
 `insufficient_data`, and another timeframe gives `unsupported_timeframe`. In
 both cases the direction is `none` and `exit_long` is null. No profitability
 is claimed. See [docs/tasks/TASK-011.md](docs/tasks/TASK-011.md).
+
+## Signals
+
+`backend/app/signals/` turns a `long` strategy evaluation into a traceable
+signal. It is pure domain code without I/O, clock, database or configuration,
+and supports LONG only. All arithmetic uses Decimal in its own context
+(34 digits, `ROUND_HALF_EVEN`), independent of the caller's context:
+
+- reference entry = candle close;
+- `risk_per_unit = atr_stop_multiplier * atr_14` (default multiplier 1.5);
+- `stop_loss = entry - risk_per_unit`, which must stay positive;
+- `take_profit = entry + reward_risk_ratio * risk_per_unit` (default ratio 2.0);
+- score components, each clamped to `[0, 1]`:
+  `trend = (ema_9 - ema_50) / (2 * atr_14)`,
+  `volume = (volume / volume_sma_20) / 2` and
+  `rsi = 1 - |rsi_14 - 60| / 10`;
+- `technical_score` = mean of the components times 100, rounded half-even to a
+  whole number.
+
+The entry is a reference price, not an executable price. The technical score is
+a heuristic, not a probability. A missing indicator, a non-positive `atr_14` or
+stop-loss, or a `none` or unevaluated result gives `no_signal` with explicit
+reasons.
+
+`GET /api/v1/signals/latest` evaluates the latest scanner run with
+`ema_trend_rsi` 1.0.0 and the default signal settings. Only targets in
+`current_ready_targets` with a candle and indicators are evaluated; other
+targets are `not_current` with their validity reasons, plus `scan_data_missing`
+when scan data is absent. Items follow the scan order. It returns the same
+`503` codes as `GET /api/v1/scanner/results`, and Decimals serialize as
+strings. Signals exist only in memory and are lost on restart. There is no
+storage, risk validation or execution. See
+[docs/tasks/TASK-012.md](docs/tasks/TASK-012.md) and
+[docs/tasks/TASK-013.md](docs/tasks/TASK-013.md).
 
 ## Checks
 

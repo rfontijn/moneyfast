@@ -20,7 +20,7 @@
 | TASK-015 | Handelsregels per instrument: tick size, minimale ordergrootte, fees, via de providerabstractie; afgerond pas als 015A en 015B beide klaar zijn | 005, 006 | Afgerond en gecommit |
 | TASK-015A | Provideronafhankelijke modellen voor handelsregels en fees, vaste stapgrootten, exacte afrondingshelpers en een asynchroon providercontract | 005 | Afgerond en gecommit |
 | TASK-015B | Echte Bitvavo-marktregels ophalen en normaliseren, na vaststelling van bron, precisiesemantiek, actualiteit en beschikbaarheid van accountfees in de officiële documentatie | 006, 015A | Afgerond en gecommit |
-| TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 (015A en 015B) | Gepland |
+| TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 (015A en 015B) | In uitvoering |
 | TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills | 016 | Gepland |
 | TASK-018 | Frontend: signaaldashboard met realtime updates via SignalR, via .NET | 013 | Gepland |
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Gepland |

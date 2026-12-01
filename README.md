@@ -348,6 +348,35 @@ the public schedule on [bitvavo.com/en/fees](https://bitvavo.com/en/fees) does
 not prove an account rate. An unknown fee stays unknown, never 0%. Current rules
 are still not an executable price and not a risk approval.
 
+### Advisory risk engine (TASK-016)
+
+`RiskEngine(limits).assess(input)` in `app.risk` is pure, stateless and
+deterministic. It assesses LONG crypto-spot signals using explicitly supplied
+instrument, ticker, trading-rule, fee and portfolio snapshots and an evaluation
+time. It reads no clock, performs no I/O and changes no signals or portfolios.
+Every limit is required; percentages are Decimal fractions (`0.01` means 1%).
+
+Only a known account-origin taker fee is accepted, for both entry and exit.
+The current Bitvavo trading-rules integration does **not** supply account fees:
+without an explicitly supplied account fee, the assessment is rejected. Maker
+fees and published or estimated rates are not substituted.
+
+The engine checks freshness, market status, spread, reference-entry deviation,
+daily/trade risk, position count, instrument exposure, quote balance and order
+minimums. It rounds entry prices up, stop/target levels down and quantity down.
+Spread is measured from the supplied quotes; its limit and the slippage
+allowance are explicit assumptions, not guarantees. A candle-close reference
+entry is not an executable quote, and even a stop may fill worse than estimated.
+
+An `eligible` result means only "within the supplied limits and assumptions".
+It includes quantity, estimated fills, net risk/reward (including taker fees)
+and a conservatively rounded reward/risk ratio. A `rejected` result has stable
+reason codes and no proposal values. Identity/source/currency/market-type
+contract mismatches raise `ValueError`. This engine cannot authorize, create
+or execute an order. Paper trading remains TASK-017.
+See [docs/tasks/TASK-016.md](docs/tasks/TASK-016.md) for formulas, rounding,
+reason codes and snapshot limitations.
+
 ## Bitvavo market data
 
 `app.market_data` streams public Bitvavo market data over the standard

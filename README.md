@@ -377,6 +377,35 @@ or execute an order. Paper trading remains TASK-017.
 See [docs/tasks/TASK-016.md](docs/tasks/TASK-016.md) for formulas, rounding,
 reason codes and snapshot limitations.
 
+### Paper proposal domain (TASK-017A)
+
+`app.paper_trading` provides pure, immutable LONG crypto-spot proposal states.
+`create_proposal` runs the existing risk engine and produces only a pending
+proposal, never a fill. Explicit signal/proposal age limits are required, and
+rounded stop and target levels must strictly surround the current bid.
+
+Only a separate `approve_proposal` call can simulate a BUY entry. It requires
+the exact proposal ID and pending state, repeats risk and freshness checks
+using newly supplied snapshots, and refuses changed financial terms. An
+expired, unsuitable or changed proposal becomes terminally rejected without
+a fill; a new proposal is required. `cancel_proposal` cancels a pending state.
+All times and IDs are caller-supplied; the module reads no clock and does no I/O.
+
+The simulated fill uses the risk engine's estimated entry and quantity.
+Quote-denominated entry cost is quantity times price plus one account-taker
+fee. Amounts use exact local Decimal arithmetic; unsupported precision is
+rejected instead of silently rounded. These are synthetic fills under the
+supplied assumptions, not guaranteed market executions.
+
+There is no API, persistence, portfolio mutation, reservation or live mode.
+Old pending copies can be replayed: terminal-state checks alone do not provide
+idempotency, concurrency protection or user authentication. Do not expose this
+core through an API until those protections exist. Account fees are still
+required and are not supplied by the existing Bitvavo rules integration.
+TASK-017 remains incomplete; persistent administration and the secured
+application/API flow are later phases. See
+[docs/tasks/TASK-017A.md](docs/tasks/TASK-017A.md).
+
 ## Bitvavo market data
 
 `app.market_data` streams public Bitvavo market data over the standard

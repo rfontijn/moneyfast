@@ -1,7 +1,6 @@
 # TASK-016 - Pure risk engine voor LONG crypto-spot
 
-Status: in uitvoering. Implementatie, review, diffakkoord, verificatie en commit zijn
-afzonderlijke fasen. TASK-017 valt buiten deze taak.
+Status: afgerond en gecommit volgens gebruikersmelding. TASK-017 valt buiten deze taak.
 
 ## Doel en grenzen
 Beoordeel een LONG-signaal met expliciete, door de caller aangeleverde markt-, handelsregel-,

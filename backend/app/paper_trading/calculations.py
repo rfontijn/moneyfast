@@ -38,3 +38,14 @@ def stop_value(quantity: Decimal, stop_fill: Decimal, fee_rate: Decimal) -> Deci
     """Net quote proceeds of a sale at the estimated stop fill after taker fee, or raise."""
     with localcontext(exact_context()):
         return quantity * stop_fill * (1 - fee_rate)
+
+
+def exit_amounts(
+    quantity: Decimal, exit_price: Decimal, fee_rate: Decimal, total_cost: Decimal
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return exit notional, fee, net proceeds and realized PnL, or raise."""
+    with localcontext(exact_context()):
+        notional = quantity * exit_price
+        fee = notional * fee_rate
+        proceeds = notional - fee
+        return notional, fee, proceeds, proceeds - total_cost

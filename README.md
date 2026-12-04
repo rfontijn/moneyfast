@@ -262,7 +262,8 @@ Rebuild runtime images after adding revisions. Migrations are an explicit
 operation, not performed automatically during API startup. Revision `0001`
 creates `instruments`, `instrument_provider_mappings` and `ohlcv_candles`.
 Revision `0002` creates `signals`. Revision `0003` creates `paper_accounts`,
-`paper_proposals` and `paper_positions`.
+`paper_proposals` and `paper_positions`; revision `0004` adds explicit paper-position
+closing and activity watermarks.
 
 ## Market domain
 
@@ -432,11 +433,25 @@ the taker fee; daily loss is measured from 00:00 UTC. This means a new fill
 immediately counts its full estimated loss to the stop against the daily loss
 limit. For example, a 1% per-trade risk limit and 5% daily loss limit allow
 roughly five such fills in a day, before accounting for other losses or changes
-in equity. There is no market valuation, gaps beyond the stop are not modelled,
-and positions cannot be closed yet (planned TASK-017D), so open positions and
-exposure only grow. There is still no API, authentication or live mode. Database
-tests need `TEST_DATABASE_URL`. See
+in equity. There is no market valuation and gaps beyond the stop are not modelled.
+There is still no API, authentication or live mode. Database tests need
+`TEST_DATABASE_URL`. See
 [docs/tasks/TASK-017B.md](docs/tasks/TASK-017B.md).
+
+### Closing paper positions (TASK-017D)
+
+`PaperTradingService.close_position` closes one stored open position in full using an
+explicit caller-supplied bid observation and account taker fee. It applies the configured
+slippage after rounding the reference price down to the market price step, stores one
+synthetic SELL fill, and atomically credits net proceeds. Realized PnL includes both
+entry and exit fees. A fresh, account-origin fee and newer price observation are required;
+repeated closes are idempotent by `close_id`, while conflicting repeats are rejected.
+
+Closed positions no longer count as open exposure. Their net proceeds replace the
+conservative stop value in equity, so realized losses are not double-counted. The service
+does not automatically execute stops or targets, read a clock, or verify caller-supplied
+price data. These are paper calculations, not proof of liquidity or an actual execution.
+See [docs/tasks/TASK-017D.md](docs/tasks/TASK-017D.md).
 
 ## Bitvavo market data
 

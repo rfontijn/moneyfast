@@ -4,10 +4,11 @@ The repository flushes but never commits; callers own the transaction and the lo
 """
 
 import json
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,7 @@ from app.paper_trading import (
     PaperProposal,
     PaperProposalStatus,
 )
+from app.paper_trading.closing import PaperCloseRequest, PaperPositionStatus
 from app.risk import RiskAssessmentInput
 from app.strategies.registry import config_type_for
 
@@ -94,6 +96,7 @@ def _to_account(record: PaperAccountRecord) -> PaperAccount:
         initial_cash=record.initial_cash,
         cash=record.cash,
         opened_at=record.opened_at,
+        last_activity_at=record.last_activity_at,
     )
 
 
@@ -114,9 +117,21 @@ def _to_proposal(record: PaperProposalRecord) -> PaperProposal:
 
 
 def _to_position(record: PaperPositionRecord) -> PaperPosition:
-    return PaperPosition.model_validate(
-        {name: getattr(record, name) for name in PaperPosition.model_fields}
-    )
+    fields = {
+        name: getattr(record, name)
+        for name in PaperPosition.model_fields
+        if name != "close_request"
+    }
+    try:
+        fields["status"] = PaperPositionStatus(record.status)
+        close_request = (
+            None
+            if record.close_snapshot is None
+            else PaperCloseRequest.model_validate_json(json.dumps(record.close_snapshot))
+        )
+        return PaperPosition.model_validate(fields | {"close_request": close_request})
+    except ValueError as exc:
+        raise PaperLedgerError("stored position columns do not match its close snapshot") from exc
 
 
 class PaperRepository:
@@ -143,12 +158,28 @@ class PaperRepository:
     async def set_cash(self, account: PaperAccount) -> None:
         updated = await self._session.scalar(
             update(PaperAccountRecord)
-            .where(PaperAccountRecord.quote_asset == account.quote_asset)
-            .values(cash=account.cash)
+            .where(
+                PaperAccountRecord.quote_asset == account.quote_asset,
+                PaperAccountRecord.last_activity_at <= account.last_activity_at,
+            )
+            .values(cash=account.cash, last_activity_at=account.last_activity_at)
             .returning(PaperAccountRecord.quote_asset)
         )
         if updated is None:
-            raise PaperLedgerError("paper account was not updated")
+            raise PaperLedgerError("paper account was not updated monotonically")
+
+    async def set_activity(self, account: PaperAccount) -> None:
+        updated = await self._session.scalar(
+            update(PaperAccountRecord)
+            .where(
+                PaperAccountRecord.quote_asset == account.quote_asset,
+                PaperAccountRecord.last_activity_at <= account.last_activity_at,
+            )
+            .values(last_activity_at=account.last_activity_at)
+            .returning(PaperAccountRecord.quote_asset)
+        )
+        if updated is None:
+            raise PaperLedgerError("paper account activity was not updated monotonically")
 
     async def proposal_quote_asset(self, proposal_id: UUID) -> str | None:
         """Quote asset of a stored proposal; immutable, so it is read without a lock."""
@@ -210,13 +241,73 @@ class PaperRepository:
             raise PaperLedgerError("only a stored pending proposal can be finalized")
 
     async def add_position(self, position: PaperPosition) -> None:
-        await self._session.execute(insert(PaperPositionRecord).values(position.model_dump()))
+        if position.status is not PaperPositionStatus.OPEN:
+            raise ValueError("only an open position is inserted")
+        await self._session.execute(
+            insert(PaperPositionRecord).values(
+                position.model_dump(exclude={"close_request"}) | {"close_snapshot": None}
+            )
+        )
+
+    async def get_position(self, proposal_id: UUID, *, lock: bool = False) -> PaperPosition | None:
+        statement = select(PaperPositionRecord).where(
+            PaperPositionRecord.proposal_id == proposal_id
+        )
+        if lock:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        record = await self._session.scalar(statement)
+        return None if record is None else _to_position(record)
 
     async def list_positions(self, quote_asset: str) -> list[PaperPosition]:
         """Open positions of the account, ordered by fill time and proposal id."""
+        statement = (
+            select(PaperPositionRecord)
+            .where(
+                PaperPositionRecord.quote_asset == quote_asset,
+                PaperPositionRecord.status == PaperPositionStatus.OPEN.value,
+            )
+            .order_by(PaperPositionRecord.filled_at, PaperPositionRecord.proposal_id)
+        )
+        return [_to_position(record) for record in await self._session.scalars(statement)]
+
+    async def list_position_history(self, quote_asset: str) -> list[PaperPosition]:
         statement = (
             select(PaperPositionRecord)
             .where(PaperPositionRecord.quote_asset == quote_asset)
             .order_by(PaperPositionRecord.filled_at, PaperPositionRecord.proposal_id)
         )
         return [_to_position(record) for record in await self._session.scalars(statement)]
+
+    async def last_close_observation(
+        self, quote_asset: str, instrument_id: UUID, source: str
+    ) -> datetime | None:
+        return await self._session.scalar(
+            select(func.max(PaperPositionRecord.price_observed_at)).where(
+                PaperPositionRecord.quote_asset == quote_asset,
+                PaperPositionRecord.instrument_id == instrument_id,
+                PaperPositionRecord.source == source,
+                PaperPositionRecord.status == PaperPositionStatus.CLOSED.value,
+            )
+        )
+
+    async def position_for_close_id(self, close_id: UUID) -> UUID | None:
+        return await self._session.scalar(
+            select(PaperPositionRecord.proposal_id).where(PaperPositionRecord.close_id == close_id)
+        )
+
+    async def close_position(self, position: PaperPosition) -> None:
+        if position.status is not PaperPositionStatus.CLOSED or position.close_request is None:
+            raise ValueError("only a closed position is persisted by close_position")
+        values = position.model_dump(exclude={"close_request"})
+        values["close_snapshot"] = position.close_request.model_dump(mode="json")
+        updated = await self._session.scalar(
+            update(PaperPositionRecord)
+            .where(
+                PaperPositionRecord.proposal_id == position.proposal_id,
+                PaperPositionRecord.status == PaperPositionStatus.OPEN.value,
+            )
+            .values(**values)
+            .returning(PaperPositionRecord.proposal_id)
+        )
+        if updated is None:
+            raise PaperLedgerError("only an open stored position can be closed")

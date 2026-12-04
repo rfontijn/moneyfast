@@ -1,4 +1,4 @@
-"""SQLAlchemy persistence for market data and signals."""
+"""SQLAlchemy persistence for market data, signals and paper trading."""
 
 from app.infrastructure.persistence.market_records import (
     InstrumentProviderMappingRecord,
@@ -10,6 +10,12 @@ from app.infrastructure.persistence.market_repository import (
     CandleRepository,
     InstrumentRepository,
 )
+from app.infrastructure.persistence.paper_records import (
+    PaperAccountRecord,
+    PaperPositionRecord,
+    PaperProposalRecord,
+)
+from app.infrastructure.persistence.paper_repository import PaperRepository
 from app.infrastructure.persistence.signal_records import SignalRecord
 from app.infrastructure.persistence.signal_repository import SignalInsertResult, SignalRepository
 
@@ -20,6 +26,10 @@ __all__ = [
     "InstrumentRecord",
     "InstrumentRepository",
     "OHLCVCandleRecord",
+    "PaperAccountRecord",
+    "PaperPositionRecord",
+    "PaperProposalRecord",
+    "PaperRepository",
     "SignalInsertResult",
     "SignalRecord",
     "SignalRepository",

@@ -21,10 +21,11 @@
 | TASK-015A | Provideronafhankelijke modellen voor handelsregels en fees, vaste stapgrootten, exacte afrondingshelpers en een asynchroon providercontract | 005 | Afgerond en gecommit |
 | TASK-015B | Echte Bitvavo-marktregels ophalen en normaliseren, na vaststelling van bron, precisiesemantiek, actualiteit en beschikbaarheid van accountfees in de officiële documentatie | 006, 015A | Afgerond en gecommit |
 | TASK-016 | Risk engine, puur domein: positiegrootte, risico per trade, daglimiet, max posities, exposure, minimale R:R, stop-lossvalidatie, fees/spread/slippage | 012, 015 (015A en 015B) | Afgerond en gecommit volgens gebruikersmelding |
-| TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills; afgerond pas als 017A, 017B en 017C klaar zijn | 016 | In uitvoering; nog niet afgerond |
-| TASK-017A | Pure paper-domeinkern: voorstellen, annulering, herbeoordeling en gesimuleerde entry na expliciete goedkeuring | 016 | In uitvoering |
-| TASK-017B | Persistente paper-portefeuille en posities, met atomaire budgetbewaking, gelijktijdigheid en idempotentie; apart te ontwerpen | 017A | Gepland |
+| TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills; afgerond pas als 017A, 017B, 017C en 017D klaar zijn | 016 | In uitvoering; nog niet afgerond |
+| TASK-017A | Pure paper-domeinkern: voorstellen, annulering, herbeoordeling en gesimuleerde entry na expliciete goedkeuring | 016 | Afgerond en gecommit |
+| TASK-017B | Persistente paper-administratie: account per quotevaluta, voorstellen en open posities, met atomaire goedkeuring, vaste lockvolgorde, idempotentie en conservatieve waardering bij de stop | 017A | In uitvoering |
 | TASK-017C | Betrouwbare actuele databronnen en beveiligde backend-API voor voorstellen en goedkeuring; apart te ontwerpen | 017B | Gepland |
+| TASK-017D | Paper-posities sluiten en PnL; apart te ontwerpen | 017B | Gepland |
 | TASK-018 | Frontend: signaaldashboard met realtime updates via SignalR, via .NET | 013 | Gepland |
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Gepland |
 | TASK-020 | Backtesting-engine: chronologisch, geen look-ahead, met fees en slippage | 012, 015 | Gepland |

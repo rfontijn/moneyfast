@@ -11,6 +11,9 @@ dependencies = [
     "alembic>=1.16,<2",
     "asyncpg>=0.30,<1",
     "fastapi>=0.115,<1",
+    # Compatibility bound only: opentelemetry-api 1.46 breaks FastAPI telemetry
+    # (get_logger TypeError). See docs/tasks/TASK-017B.md.
+    "opentelemetry-api<1.46",
     "pydantic>=2,<3",
     "pydantic-settings>=2,<3",
     "sqlalchemy[asyncio]>=2,<3",

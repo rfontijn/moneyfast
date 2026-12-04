@@ -261,7 +261,8 @@ docker compose exec -T backend python -m alembic current
 Rebuild runtime images after adding revisions. Migrations are an explicit
 operation, not performed automatically during API startup. Revision `0001`
 creates `instruments`, `instrument_provider_mappings` and `ohlcv_candles`.
-Revision `0002` creates `signals`.
+Revision `0002` creates `signals`. Revision `0003` creates `paper_accounts`,
+`paper_proposals` and `paper_positions`.
 
 ## Market domain
 
@@ -405,6 +406,37 @@ required and are not supplied by the existing Bitvavo rules integration.
 TASK-017 remains incomplete; persistent administration and the secured
 application/API flow are later phases. See
 [docs/tasks/TASK-017A.md](docs/tasks/TASK-017A.md).
+
+### Persistent paper administration (TASK-017B)
+
+`app.paper_trading.service.PaperTradingService` persists one paper account per
+quote currency, paper proposals and open paper positions. The database is the
+only source of truth: the service loads proposals, the account and positions
+itself and never accepts a proposal or portfolio snapshot from the caller, so
+old proposal copies cannot be replayed. Callers supply only market observations
+(signal, instrument, ticker, rules, fees and `evaluated_at`); the service reads
+no clock.
+
+Every change runs in one transaction that locks the account row before the
+proposal row. Approval reassesses against the stored portfolio and, when
+filled, stores the fill, opens the position and debits cash atomically, so no
+balance reservation for pending proposals is needed. A proposal created before
+another fill is rejected with `financial_terms_changed`. Repeating a creation
+with the same request returns the stored proposal; a different request with the
+same id is a conflict. Approving or cancelling a settled proposal returns its
+stored state without another fill. Rejected creations are not stored.
+
+Paper amounts use `NUMERIC` without fixed precision, so nothing is rounded.
+Open positions are valued conservatively at their estimated stop fill net of
+the taker fee; daily loss is measured from 00:00 UTC. This means a new fill
+immediately counts its full estimated loss to the stop against the daily loss
+limit. For example, a 1% per-trade risk limit and 5% daily loss limit allow
+roughly five such fills in a day, before accounting for other losses or changes
+in equity. There is no market valuation, gaps beyond the stop are not modelled,
+and positions cannot be closed yet (planned TASK-017D), so open positions and
+exposure only grow. There is still no API, authentication or live mode. Database
+tests need `TEST_DATABASE_URL`. See
+[docs/tasks/TASK-017B.md](docs/tasks/TASK-017B.md).
 
 ## Bitvavo market data
 

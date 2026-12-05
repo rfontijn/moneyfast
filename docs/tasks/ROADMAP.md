@@ -24,8 +24,8 @@
 | TASK-017 | Paper trading: voorstellen met expliciete goedkeuring, gesimuleerde fills; afgerond pas als 017A, 017B, 017C en 017D klaar zijn | 016 | In uitvoering; nog niet afgerond |
 | TASK-017A | Pure paper-domeinkern: voorstellen, annulering, herbeoordeling en gesimuleerde entry na expliciete goedkeuring | 016 | Afgerond en gecommit |
 | TASK-017B | Persistente paper-administratie: account per quotevaluta, voorstellen en open posities, met atomaire goedkeuring, vaste lockvolgorde, idempotentie en conservatieve waardering bij de stop | 017A | Afgerond en gecommit |
-| TASK-017C | Betrouwbare actuele databronnen en beveiligde backend-API voor voorstellen en goedkeuring; apart te ontwerpen | 017B | Gepland |
-| TASK-017D | Paper-posities sluiten en PnL | 017B | In uitvoering |
+| TASK-017C | Betrouwbare marktinputs en beveiligde paper-trading-API voor voorstellen en expliciete goedkeuring | 017B, 017D | In uitvoering |
+| TASK-017D | Paper-posities sluiten en PnL | 017B | Afgerond en gecommit |
 | TASK-018 | Frontend: signaaldashboard met realtime updates via SignalR, via .NET | 013 | Gepland |
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Gepland |
 | TASK-020 | Backtesting-engine: chronologisch, geen look-ahead, met fees en slippage | 012, 015 | Gepland |

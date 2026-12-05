@@ -1,6 +1,6 @@
 # TASK-017D - Paper-posities sluiten en PnL
 
-Status: in uitvoering. Implementatie, review, diffakkoord, verificatie en commit zijn
+Status: afgerond en gecommit. Implementatie, review, diffakkoord, verificatie en commit zijn
 afzonderlijke fasen. TASK-017 als geheel is nog niet afgerond.
 
 ## Doel en grenzen

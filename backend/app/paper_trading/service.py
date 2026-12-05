@@ -62,6 +62,10 @@ class PaperConflictError(PaperServiceError):
     """An existing account or proposal differs from the request with the same identity."""
 
 
+class PaperChronologyConflictError(ValueError):
+    """The supplied server time precedes the locked account's last activity."""
+
+
 class PaperMarketSnapshot(DomainModel):
     """Caller-supplied market observations; the portfolio always comes from the database."""
 
@@ -258,7 +262,9 @@ class PaperTradingService:
                     raise PaperConflictError("a different proposal exists with this id")
                 return PaperCreationResult(proposal=existing, reasons=(), created=False)
             if market.evaluated_at < account.last_activity_at:
-                raise ValueError("proposal time must not precede the last account activity")
+                raise PaperChronologyConflictError(
+                    "proposal time must not precede the last account activity"
+                )
             data = await self._input(repository, account, market)
             result = engine.create_proposal(proposal_id, data, limits, policy)
             if result.proposal is None:
@@ -289,7 +295,9 @@ class PaperTradingService:
             if proposal.status is not PaperProposalStatus.PENDING:
                 return proposal
             if market.evaluated_at < account.last_activity_at:
-                raise ValueError("approval time must not precede the last account activity")
+                raise PaperChronologyConflictError(
+                    "approval time must not precede the last account activity"
+                )
             data = await self._input(repository, account, market)
             approved = engine.approve_proposal(proposal, proposal_id, data)
             await repository.finalize_proposal(approved)
@@ -318,7 +326,9 @@ class PaperTradingService:
                 return proposal
             cancelled_at = _UTC_DATETIME.validate_python(cancelled_at, strict=True)
             if cancelled_at < account.last_activity_at:
-                raise ValueError("cancellation time must not precede the last account activity")
+                raise PaperChronologyConflictError(
+                    "cancellation time must not precede the last account activity"
+                )
             positions = await repository.list_position_history(account.quote_asset)
             validate_cash_invariant(account, positions)
             cancelled = engine.cancel_proposal(proposal, proposal_id, cancelled_at)

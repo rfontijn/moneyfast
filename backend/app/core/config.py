@@ -5,11 +5,20 @@ from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
 from fastapi import Request
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy import URL
 
 from app.domain.market.timeframe import TimeFrame
+from app.paper_trading.models import PaperTradingPolicy
+from app.risk import RiskLimits
 from app.scanner.settings import (
     MAX_CANDLE_AGE_SECONDS,
     MAX_SCANNER_TARGETS,
@@ -83,6 +92,49 @@ class Settings(BaseSettings):
 
     # Stores signals of current scanner targets; requires the scanner.
     signal_persistence_enabled: bool = False
+
+    paper_trading_api_enabled: bool = False
+    paper_trading_operator_token: SecretStr | None = None
+    paper_trading_provider: Literal["bitvavo"] | None = None
+    paper_trading_risk_limits: Annotated[RiskLimits | None, NoDecode] = None
+    paper_trading_policy: Annotated[PaperTradingPolicy | None, NoDecode] = None
+    paper_trading_timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+    paper_bitvavo_api_key: SecretStr | None = None
+    paper_bitvavo_api_secret: SecretStr | None = None
+
+    @field_validator("paper_trading_risk_limits", "paper_trading_policy", mode="before")
+    @classmethod
+    def _parse_paper_models(cls, value: object, info: ValidationInfo) -> object:
+        if not isinstance(value, str):
+            return value
+        # Both models forbid extras and require every limit; no permissive defaults.
+        if info.field_name == "paper_trading_risk_limits":
+            return RiskLimits.model_validate_json(value)
+        return PaperTradingPolicy.model_validate_json(value)
+
+    @model_validator(mode="after")
+    def _validate_paper(self) -> Self:
+        if not self.paper_trading_api_enabled:
+            return self
+        if (
+            self.paper_trading_provider is None
+            or self.paper_trading_risk_limits is None
+            or self.paper_trading_policy is None
+            or self.paper_trading_timeout_seconds is None
+        ):
+            raise ValueError("Enabled paper API requires provider, risk limits, policy and timeout")
+        token = self.paper_trading_operator_token
+        if token is None or not re.fullmatch(r"[A-Za-z0-9_-]{43,256}", token.get_secret_value()):
+            raise ValueError("Enabled paper API requires a separately generated operator token")
+        for credential in (self.paper_bitvavo_api_key, self.paper_bitvavo_api_secret):
+            if credential is None:
+                raise ValueError("Enabled paper API requires separate read-only exchange credentials")
+            value = credential.get_secret_value()
+            if not value.strip() or len(value) > 512 or not value.isascii():
+                raise ValueError("Enabled paper API requires valid read-only exchange credentials")
+            if value == token.get_secret_value():
+                raise ValueError("Operator and exchange credentials must be distinct")
+        return self
 
     @property
     def database_url(self) -> URL:

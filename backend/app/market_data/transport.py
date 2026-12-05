@@ -1,6 +1,7 @@
 """Injectable WebSocket transport so adapters can be tested without a network."""
 
 import asyncio
+import logging
 from typing import Protocol
 
 from websockets.asyncio.client import ClientConnection, connect
@@ -66,11 +67,13 @@ class WebsocketsTransport:
         ping_interval: float = 20,
         ping_timeout: float = 20,
         max_message_size: int = 8 * 1024 * 1024,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._open_timeout = open_timeout
         self._ping_interval = ping_interval
         self._ping_timeout = ping_timeout
         self._max_message_size = max_message_size
+        self._logger = logger
 
     async def connect(self, url: str) -> WebSocketConnection:
         try:
@@ -80,6 +83,7 @@ class WebsocketsTransport:
                 ping_interval=self._ping_interval,
                 ping_timeout=self._ping_timeout,
                 max_size=self._max_message_size,
+                logger=self._logger,
                 # Hosts with both IPv4 and IPv6 addresses can stall on a broken IPv6
                 # route; Happy Eyeballs races the address families instead.
                 happy_eyeballs_delay=0.25,

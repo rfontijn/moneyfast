@@ -131,6 +131,28 @@ class SignalRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def get_exact(
+        self,
+        instrument_id: InstrumentId,
+        source: str,
+        timeframe: TimeFrame,
+        candle_open_time: datetime,
+        strategy_id: str,
+        strategy_version: str,
+    ) -> Signal | None:
+        """Load one unique stored signal, including its concrete strategy configuration."""
+        record = await self._session.scalar(
+            select(SignalRecord).where(
+                SignalRecord.instrument_id == instrument_id,
+                SignalRecord.source == source,
+                SignalRecord.timeframe == timeframe.value,
+                SignalRecord.candle_open_time == candle_open_time,
+                SignalRecord.strategy_id == strategy_id,
+                SignalRecord.strategy_version == strategy_version,
+            )
+        )
+        return None if record is None else _to_signal(record)
+
     async def add_signals(self, signals: Sequence[Signal], scan_id: UUID) -> SignalInsertResult:
         """Insert valid signals; existing signals with the same key are left unchanged.
 

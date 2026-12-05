@@ -21,7 +21,7 @@ driver with request-scoped sessions. Provider-independent market domain models
 live in `backend/app/domain/market`; their persistence (instruments, provider
 mappings, finalized candles and signals) lives in `backend/app/infrastructure/persistence`
 with Alembic revisions `0001` and `0002`. The optional Bitvavo provider consumes public data;
-trading persistence remains future work.
+paper administration uses revisions `0003` and `0004`.
 
 ## Docker development
 
@@ -434,7 +434,7 @@ immediately counts its full estimated loss to the stop against the daily loss
 limit. For example, a 1% per-trade risk limit and 5% daily loss limit allow
 roughly five such fills in a day, before accounting for other losses or changes
 in equity. There is no market valuation and gaps beyond the stop are not modelled.
-There is still no API, authentication or live mode. Database tests need
+The optional operator API is described below; live execution does not exist. Database tests need
 `TEST_DATABASE_URL`. See
 [docs/tasks/TASK-017B.md](docs/tasks/TASK-017B.md).
 
@@ -453,11 +453,90 @@ does not automatically execute stops or targets, read a clock, or verify caller-
 price data. These are paper calculations, not proof of liquidity or an actual execution.
 See [docs/tasks/TASK-017D.md](docs/tasks/TASK-017D.md).
 
+### Operator paper API (TASK-017C)
+
+Disabled by default (`PAPER_TRADING_API_ENABLED=false`). When disabled, paper routes
+are not registered, do not appear in OpenAPI, and no paper providers are constructed.
+When enabled, every route under `/api/v1/paper` requires an independent operator
+bearer token, including reads. This is server-to-server access for one trusted operator
+to a shared paper ledger, not end-user authentication. Deploy behind TLS and a trusted
+network boundary. Never send this token to a browser, URL, request body or logs.
+
+Configure these explicitly in the backend process environment:
+
+- `PAPER_TRADING_OPERATOR_TOKEN`: generate at least 32 cryptographically random bytes
+  encoded with `secrets.token_urlsafe(32)`; 43-256 URL-safe characters are accepted.
+  Format validation cannot establish entropy. Use a secret store.
+- `PAPER_TRADING_PROVIDER=bitvavo`.
+- `PAPER_TRADING_RISK_LIMITS`: JSON containing **every** existing `RiskLimits` field,
+  with Decimal fractions encoded as strings, not percentages.
+- `PAPER_TRADING_POLICY`: JSON containing `max_signal_age_seconds` and
+  `max_proposal_age_seconds`. Neither policy nor risk limits has API defaults.
+- `PAPER_TRADING_TIMEOUT_SECONDS`: required, greater than zero and at most 30 seconds.
+- `PAPER_BITVAVO_API_KEY` / `PAPER_BITVAVO_API_SECRET`: a separate Bitvavo account key
+  with **read-only** permission only, without trading or withdrawal permissions.
+  Never reuse the operator token as an exchange credential.
+
+See [.env.example](.env.example) for non-secret examples. The base Compose file does
+not automatically forward these new settings: configure the backend deployment
+environment explicitly. Merely adding values to a Compose interpolation file does
+not enable this API. Missing required configuration fails startup safely when enabled.
+
+First provision an account through the internal administration service and persist
+signals through the existing signal recorder. There is no HTTP account-opening route.
+No scanner-memory fallback or implicit "latest" signal is used.
+
+| Route | Behavior |
+| --- | --- |
+| `POST /api/v1/paper/proposals` | Only `proposal_id` and `signal_key`; creates pending, never fills |
+| `GET /api/v1/paper/proposals/{proposal_id}` | Stored status and terms |
+| `POST /api/v1/paper/proposals/{proposal_id}/approve` | No body; explicit fresh re-evaluation and at most one simulated fill |
+| `POST /api/v1/paper/proposals/{proposal_id}/cancel` | No body; cancellation, never a fill |
+| `GET /api/v1/paper/accounts/{quote_asset}` | Cash, open/closed position counts and cumulative realized PnL |
+
+`signal_key` contains exactly `instrument_id`, `source`, `timeframe`,
+`candle_open_time`, `strategy_id`, and `strategy_version`. Unknown fields are refused.
+Clients cannot supply quotes, fees, balances, quantities, clocks, risk limits or policy.
+The response exposes Decimal strings and estimated terms, not internal snapshots,
+strategy configuration or credentials. Only a filled proposal contains a `mode=paper`
+fill, including fee and total cost. All paper responses use `Cache-Control: no-store`.
+
+Creation returns 201; a retry of the same ID and signal key returns 200 with stored
+state and no provider I/O. A different key gives 409. Approval/cancellation of a
+terminal proposal returns the stored result without another decision or fill.
+404 means unknown stored signal, proposal or account; 409 includes a proven chronology
+conflict; 422 includes invalid input or creation rejection with stable reason codes.
+Provider unavailability returns 503 without a decision or mutation by that request.
+Received stale/future snapshots instead go through existing domain rejection rules;
+approval rejection is terminal, returns 200 with reasons, and contains no fill.
+
+Fresh bid/ask comes from an on-demand public Bitvavo order book with the original
+exchange event timestamp; repeated reads never refresh that timestamp.
+`last` and volume from public ticker data only populate descriptive model fields;
+neither last trade, candle-close nor mid is an executable quote. Rules reuse the
+015B adapter. Account fees come from authenticated, explicitly market-scoped
+`privateGetFees` calls; `0.0025` is a fractional 0.25% fee. There is no public-rate,
+configured-rate or invented-zero fallback. Fees have a server receipt observation
+time, not an exchange-guaranteed validity period.
+
+All observations are obtained before the write transaction, then the injected server
+clock determines evaluation time. PaperTradingService remains the only write path.
+Existing financial formulas, re-evaluation, account locks and the 017D watermark remain
+unchanged. If current instrument metadata no longer matches an existing proposal,
+approval fails closed with 503 rather than using old metadata or relaxing its invariant.
+There is no new background job, closing endpoint, live mode or real order.
+
+Tests use fake providers/transport, never a real exchange account. PostgreSQL API
+tests follow `TEST_DATABASE_URL` and use isolated temporary schemas. Verification is
+a separate authorized phase. See [TASK-017C](docs/tasks/TASK-017C.md) for official
+provider documentation, the full design, security assumptions and recommended checks.
+
 ## Bitvavo market data
 
 `app.market_data` streams public Bitvavo market data over the standard
-WebSocket API (`wss://ws.bitvavo.com/v2/`). It needs no API key and never
-uses authenticated channels. It normalizes messages into the generic domain
+WebSocket API (`wss://ws.bitvavo.com/v2/`). This streaming adapter needs no API key
+and never uses authenticated channels; the separate paper account-fee reader above
+uses read-only authentication. The streaming adapter normalizes messages into the generic domain
 models and publishes `TickerReceived`, `TradeReceived` and `OrderBookUpdated`
 events on an in-process event bus. It does not persist data, calculate
 indicators or make trading decisions.

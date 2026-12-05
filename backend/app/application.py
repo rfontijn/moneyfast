@@ -6,7 +6,10 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.api.v1.router import router
 from app.core.config import Settings, load_settings
@@ -27,6 +30,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         database = Database(settings)
         app.state.database = database
+        if settings.paper_trading_api_enabled:
+            from app.paper_trading.runtime import create_paper_gateway
+
+            app.state.paper_gateway = create_paper_gateway(settings, database.session_factory)
         market_data = create_market_data_service(settings, database.session_factory)
         app.state.market_data = market_data
         scanner = create_scanner(settings, database.session_factory, market_data)
@@ -56,6 +63,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         await market_data.stop()
                     finally:
                         del app.state.market_data
+                        if settings.paper_trading_api_enabled:
+                            del app.state.paper_gateway
                         await database.dispose()
                         del app.state.database
                         logger.info("Application stopped", extra={"event": "application_stopped"})
@@ -71,6 +80,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.include_router(router)
+    if settings.paper_trading_api_enabled:
+        from app.api.v1 import paper
+
+        app.include_router(paper.router)
+        for error_type in paper.ERROR_TYPES:
+            app.add_exception_handler(error_type, paper.paper_error)
+        app.add_exception_handler(Exception, paper.internal_error)
+
+        @app.exception_handler(RequestValidationError)
+        async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+            if paper.is_paper_path(request):
+                return await paper.paper_validation_error(request, exc)
+            return await request_validation_exception_handler(request, exc)
+
+        @app.middleware("http")
+        async def paper_boundary(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            if not paper.is_paper_path(request):
+                return await call_next(request)
+
+            try:
+                await paper.require_operator(request, await paper.bearer(request))
+            except HTTPException as exc:
+                return JSONResponse(
+                    {"detail": exc.detail},
+                    status_code=exc.status_code,
+                    headers={**(exc.headers or {}), "Cache-Control": "no-store"},
+                )
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
 
     @app.middleware("http")
     async def log_request(

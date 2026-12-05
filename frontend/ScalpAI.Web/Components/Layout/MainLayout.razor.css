@@ -20,6 +20,23 @@
     font-size: 0.875rem;
 }
 
+.app-nav {
+    display: flex;
+    gap: 1rem;
+    margin-left: auto;
+}
+
+.app-nav ::deep a {
+    color: #d1d5db;
+    text-decoration: none;
+}
+
+.app-nav ::deep a.active {
+    color: #f9fafb;
+    font-weight: 600;
+    text-decoration: underline;
+}
+
 .app-content {
     margin: 0 auto;
     max-width: 72rem;

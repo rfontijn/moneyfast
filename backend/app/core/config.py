@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     paper_bitvavo_api_key: SecretStr | None = None
     paper_bitvavo_api_secret: SecretStr | None = None
 
+    # Read-only server-to-server invalidation stream at /api/v1/events (TASK-018).
+    realtime_events_enabled: bool = False
+    realtime_events_token: SecretStr | None = None
+
     @field_validator("paper_trading_risk_limits", "paper_trading_policy", mode="before")
     @classmethod
     def _parse_paper_models(cls, value: object, info: ValidationInfo) -> object:
@@ -128,12 +132,34 @@ class Settings(BaseSettings):
             raise ValueError("Enabled paper API requires a separately generated operator token")
         for credential in (self.paper_bitvavo_api_key, self.paper_bitvavo_api_secret):
             if credential is None:
-                raise ValueError("Enabled paper API requires separate read-only exchange credentials")
+                raise ValueError(
+                    "Enabled paper API requires separate read-only exchange credentials"
+                )
             value = credential.get_secret_value()
             if not value.strip() or len(value) > 512 or not value.isascii():
                 raise ValueError("Enabled paper API requires valid read-only exchange credentials")
             if value == token.get_secret_value():
                 raise ValueError("Operator and exchange credentials must be distinct")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_realtime_events(self) -> Self:
+        if not self.realtime_events_enabled:
+            return self
+        token = self.realtime_events_token
+        if token is None or not re.fullmatch(r"[A-Za-z0-9_-]{43,256}", token.get_secret_value()):
+            raise ValueError("Enabled realtime events require a generated stream token")
+        others = (
+            self.paper_trading_operator_token,
+            self.paper_bitvavo_api_key,
+            self.paper_bitvavo_api_secret,
+            self.database_password,
+        )
+        if any(
+            other is not None and other.get_secret_value() == token.get_secret_value()
+            for other in others
+        ):
+            raise ValueError("The realtime events token must differ from every other credential")
         return self
 
     @property

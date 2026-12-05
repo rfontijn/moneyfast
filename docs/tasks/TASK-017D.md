@@ -1,7 +1,7 @@
 # TASK-017D - Paper-posities sluiten en PnL
 
 Status: afgerond en gecommit. Implementatie, review, diffakkoord, verificatie en commit zijn
-afzonderlijke fasen. TASK-017 als geheel is nog niet afgerond.
+afzonderlijke fasen. TASK-017 als geheel is afgerond en gecommit.
 
 ## Doel en grenzen
 Een open LONG paper-positie wordt expliciet, volledig en handmatig gesloten met één

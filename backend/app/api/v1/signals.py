@@ -31,6 +31,11 @@ _STRATEGY = EmaTrendRsiStrategy()
 _ENGINE = SignalEngine()
 
 
+def current_latest_signals(scanner: ScannerRuntime) -> LatestSignals:
+    """Latest signals of the current scanner targets, or ``503`` with the scanner's code."""
+    return build_latest_signals(latest_scanner_results(scanner), _STRATEGY, _ENGINE)
+
+
 @router.get(
     "/latest",
     response_model=LatestSignals,
@@ -45,7 +50,7 @@ _ENGINE = SignalEngine()
 async def latest_signals(
     scanner: Annotated[ScannerRuntime, Depends(get_scanner)],
 ) -> Response:
-    latest = build_latest_signals(latest_scanner_results(scanner), _STRATEGY, _ENGINE)
+    latest = current_latest_signals(scanner)
     # Serialized directly: re-validating the response against the declared base
     # StrategyConfig would reject the strategy-specific configuration fields.
     return Response(content=latest.model_dump_json(), media_type="application/json")

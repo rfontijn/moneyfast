@@ -178,6 +178,10 @@ calculations. Its main folders:
 | `Backend__BaseUrl` | `http://localhost:8000/` (`http://backend:8000/` in Compose) | Backend base URL, used server-side only |
 | `Backend__TimeoutSeconds` | `8` | Per-request backend timeout (1-60 s) |
 | `Realtime__EnableTestEvents` | `false` (`true` in Development) | Maps the test-event endpoint and button |
+| `BackendEvents__Enabled` | `false` | Consumes the backend invalidation stream for `/signals` |
+| `BackendEvents__Token` | none | Server-to-server stream token; required when enabled, environment or user secrets only |
+| `BackendEvents__ReceiveTimeoutSeconds` | `45` | Reconnect after this long without a valid message (20-45 s) |
+| `BackendEvents__MaxReconnectDelaySeconds` | `30` | Upper bound of the reconnect backoff (1-60 s) |
 
 The backend URL is never sent to the browser; all backend calls run on the
 Blazor server. The dashboard shows:
@@ -201,20 +205,88 @@ External or JavaScript clients connect to the hub. When test events are
 enabled, `POST /realtime/test-events` (or the dashboard's "Send test event"
 button) publishes a `system.test` update. The hub has no client-invocable
 methods and no authentication yet; add authentication before publishing
-sensitive data.
+sensitive data. It therefore only carries generic events: `signals.changed`
+and the stream status updates below, never signal snapshots or details.
 
-Python-to-.NET events are not implemented yet. The planned mechanism keeps the
-backend unaware of the frontend:
+### Signals dashboard and backend events (TASK-018)
 
-1. The backend exposes a versioned event stream, for example a WebSocket at
-   `/api/v1/events`.
-2. A .NET hosted service in the frontend consumes the stream and reconnects
-   with backoff.
-3. That service validates each event and republishes it through
-   `IRealtimeUpdatePublisher`.
+`/signals` (linked in the navigation) is a read-only view of
+`GET /api/v1/signals/latest`. It has no trade or paper-approval actions. Per
+target it shows the instrument ID, source, timeframe and status (`signal`,
+`no_signal`, `not_current`) with the backend reasons. For a signal it also shows
+direction, UTC signal time, strategy and version, reference entry, stop-loss,
+take-profit, technical score, supporting indicators and the explanation.
 
-The alternative is an authenticated internal ingestion endpoint on the frontend.
-It is not preferred because it requires inbound authentication between services.
+- Decimal values are the backend's strings, shown verbatim. .NET does no
+  arithmetic, recalculation or tradability checks.
+- The technical score is not a probability, and the reference entry is not a
+  guaranteed execution price.
+- Scan as-of and checked-at are shown separately.
+- A response with invalid JSON or missing fields is an error, never an empty
+  list. Known scanner 503 reasons (`scanner_disabled`, `no_scan_available`,
+  `last_scan_failed`) get their own message.
+- If a refresh fails or the live stream drops, the previous snapshot stays
+  visible but is labelled "Last known", never "Current". An old LONG is never
+  hidden behind "no signal".
+- **Refresh** loads and verifies a new snapshot. If live updates are
+  unavailable, the page says so separately.
+
+Realtime path (Python → .NET → browser):
+
+1. The backend serves a read-only WebSocket at `/api/v1/events`. It is
+   **opt-in** (`REALTIME_EVENTS_ENABLED=false` by default; the route is then not
+   registered).
+   - It requires `Authorization: Bearer <REALTIME_EVENTS_TOKEN>`, compared in
+     constant time. Handshakes without a valid header are rejected before any
+     scanner work.
+   - The token must be 43-256 URL-safe characters, must differ from every other
+     credential, and is never accepted in the URL.
+   - Messages are only `{"version":1,"type":"signals.changed"}` and
+     `{"version":1,"type":"heartbeat"}`. There are no payloads, client commands,
+     storage or replay. A new connection gets an immediate invalidation.
+   - Every 5 s per connection the backend checks the same TASK-013 snapshot the
+     REST route builds. It sends an invalidation only when the presentation
+     state changes:
+     - scan ID, signal payload, target status or reasons;
+     - availability (a 503 code, or recovery from it).
+
+     `checked_at` and elapsed time alone do not trigger one.
+   - A heartbeat follows at most every 10 s.
+2. The frontend runs exactly one `BackendEventStreamService` per process,
+   using `ClientWebSocket`. It is **opt-in** with `BackendEvents__Enabled` and
+   `BackendEvents__Token` (the same secret; Compose forwards both from
+   `REALTIME_EVENTS_ENABLED` / `REALTIME_EVENTS_TOKEN`).
+   - It derives `ws://` or `wss://` from `Backend__BaseUrl`, keeping any path
+     prefix, and sends the token only in the server-side handshake header.
+   - Limits: frames of at most 1 KiB, a 10 s connect timeout and a 45 s
+     receive timeout.
+   - Each message's version, type and fields are validated. Any violation
+     reconnects with exponential backoff, capped at 30 s.
+   - It republishes only fixed, non-sensitive updates through
+     `IRealtimeUpdatePublisher`: `signals.changed`, `signals.stream.connected`
+     and `signals.stream.disconnected`.
+   - It keeps the current connection state, so newly opened pages know it
+     immediately. On reconnect only the backend's first message triggers an
+     invalidation.
+3. `/signals` subscribes through `IRealtimeUpdateSubscriber` before its first
+   fetch.
+   - It reloads over REST on every invalidation. Updates are coalesced: at most
+     one GET runs at a time, plus one follow-up if invalidations arrived
+     meanwhile.
+   - Failed loads are retried a bounded number of times (2-30 s) while the
+     stream is connected. There is no browser polling.
+   - The browser receives updates over its existing Blazor circuit. It never
+     contacts Python or opens a second hub connection.
+
+Both opt-ins are independent of REST: with realtime off, `/signals` still works
+through manual refresh. Run the stream only inside the internal network
+boundary, for example the Compose network. Use `wss://` (HTTPS backend URL)
+whenever traffic leaves a local or otherwise isolated network. Never expose the
+token to the browser, URLs, logs or example configuration.
+
+The scope is single-instance. Each frontend process holds its own stream, and
+each backend worker evaluates its own scanner state. A multi-instance or
+load-balanced deployment needs a shared event source, which is out of scope.
 
 The project sets `RequiresAspNetWebAssets` explicitly. The SDK otherwise infers
 it from `.razor` files at restore time. The Dockerfile restores with only the

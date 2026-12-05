@@ -10,8 +10,8 @@ from app.domain.market.values import UtcDatetime
 from app.market_data.trading_rules import TradingRulesProvider, TradingRulesUnavailableError
 from app.paper_trading.inputs import (
     AccountFeesProvider,
-    PaperInputsUnavailableError,
     PaperInputStore,
+    PaperInputsUnavailableError,
     QuoteProvider,
     ServerClock,
     SignalKey,

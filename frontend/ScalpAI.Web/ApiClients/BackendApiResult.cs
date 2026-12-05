@@ -8,7 +8,10 @@ public enum BackendApiErrorKind
     InvalidResponse,
 }
 
-public sealed record BackendApiError(BackendApiErrorKind Kind, int? StatusCode = null)
+/// <param name="Code">
+/// A known, non-sensitive backend reason code (for example <c>scanner_disabled</c>); never raw body text.
+/// </param>
+public sealed record BackendApiError(BackendApiErrorKind Kind, int? StatusCode = null, string? Code = null)
 {
     public string Describe() => Kind switch
     {

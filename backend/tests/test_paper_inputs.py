@@ -10,12 +10,12 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from test_paper_api import MAPPING
+from test_paper_trading_service import T0, make_instrument
 
 from app.market_data.providers.bitvavo.paper_inputs import BitvavoPaperInputs
 from app.market_data.transport import TransportError, WebSocketConnection
 from app.paper_trading.inputs import PaperInputsUnavailableError
-from test_paper_api import MAPPING
-from test_paper_trading_service import T0, make_instrument
 
 pytestmark = pytest.mark.asyncio
 
@@ -164,11 +164,14 @@ async def test_authenticated_fees_are_scoped_signed_and_fractional() -> None:
     assert snapshot.rates.maker_fee_rate == Decimal("0.0015")
     assert snapshot.rates.observed_at == T0 + timedelta(seconds=1)
     auth, request = transport.connection.sent
-    assert auth["signature"] == hmac.new(
-        ("b" * 64).encode("ascii"),
-        f"{MILLISECONDS + 1000}GET/v2/websocket".encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
+    assert (
+        auth["signature"]
+        == hmac.new(
+            ("b" * 64).encode("ascii"),
+            f"{MILLISECONDS + 1000}GET/v2/websocket".encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+    )
     assert request == {
         "action": "privateGetFees",
         "requestId": 1,

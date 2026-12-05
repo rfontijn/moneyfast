@@ -1,0 +1,205 @@
+@page "/signals"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@implements IAsyncDisposable
+@using System.Globalization
+@using ScalpAI.Web.ApiClients
+@using ScalpAI.Web.Models
+@using ScalpAI.Web.Realtime
+@using ScalpAI.Web.Services
+@inject BackendApiClient BackendApi
+@inject IRealtimeUpdateSubscriber RealtimeSubscriber
+@inject IBackendEventStreamStatus StreamStatus
+@inject TimeProvider TimeProvider
+
+<PageTitle>ScalpAI - Signals</PageTitle>
+
+<h1>Signals</h1>
+
+<p class="disclaimer">
+    Read-only advice. No orders are placed from this page. The technical score is a heuristic, not a probability,
+    and the entry reference price is not a guaranteed execution price.
+</p>
+
+<section class="toolbar" aria-live="polite">
+    <span class="live live-@StreamCss(View.StreamState)">@StreamText(View.StreamState)</span>
+    <button class="action" type="button" @onclick="Refresh" disabled="@View.IsLoading">
+        @(View.IsLoading ? "Refreshing..." : "Refresh")
+    </button>
+</section>
+
+@if (View.Snapshot is null)
+{
+    @if (View.LastError is { } initialError)
+    {
+        <p class="notice notice-error" role="alert">@DescribeError(initialError)</p>
+    }
+    else
+    {
+        <p class="notice notice-loading">Loading latest signals...</p>
+    }
+}
+else
+{
+    var snapshot = View.Snapshot;
+    @if (View.LastError is { } refreshError)
+    {
+        <p class="notice notice-error" role="alert">
+            Refresh failed: @DescribeError(refreshError) The snapshot below is the last known state, not current.
+        </p>
+    }
+    else if (!View.IsCurrent)
+    {
+        <p class="notice notice-stale" role="status">
+            Live updates were lost. The snapshot below is the last known state, not current. Use Refresh to verify.
+        </p>
+    }
+    else if (View.StreamState != BackendEventStreamState.Connected)
+    {
+        <p class="notice notice-manual" role="status">
+            Snapshot verified at @FormatTimestamp(View.VerifiedAt). Live updates are not available; it will not update by itself.
+        </p>
+    }
+
+    <section class="meta @(View.IsCurrent ? "" : "meta-stale")">
+        <div><span class="label">State</span> @(View.IsCurrent ? "Current" : "Last known")</div>
+        <div><span class="label">Scan as of</span> @FormatTimestamp(snapshot.AsOf)</div>
+        <div><span class="label">Checked at</span> @FormatTimestamp(snapshot.CheckedAt)</div>
+        <div><span class="label">Loaded at</span> @FormatTimestamp(View.VerifiedAt)</div>
+        <div><span class="label">Strategy</span> @snapshot.StrategyId @snapshot.StrategyVersion</div>
+        <div><span class="label">Scan</span> <code>@snapshot.ScanId</code></div>
+    </section>
+
+    @if (snapshot.Items.Count == 0)
+    {
+        <p class="notice notice-empty">The latest scan has no targets.</p>
+    }
+    else
+    {
+        <section class="items">
+            @foreach (var item in snapshot.Items)
+            {
+                <article class="item item-@item.Status" @key="item.Target.InstrumentId.ToString() + item.Target.Source + item.Target.Timeframe">
+                    <header>
+                        <span class="status status-@item.Status">@StatusText(item.Status)</span>
+                        <code class="instrument">@item.Target.InstrumentId</code>
+                        <span class="detail">@item.Target.Source &middot; @item.Target.Timeframe</span>
+                    </header>
+
+                    @if (item.Status == LatestSignalStatuses.NotCurrent)
+                    {
+                        <p class="detail">This target is not current; no advice is shown for it.</p>
+                    }
+
+                    @if (item.Signal is { } signal)
+                    {
+                        <dl class="signal">
+                            <dt>Direction</dt><dd>@signal.Direction.ToUpperInvariant()</dd>
+                            <dt>Signal time</dt><dd>@FormatTimestamp(signal.SignalTime)</dd>
+                            <dt>Strategy</dt><dd>@signal.StrategyId @signal.StrategyVersion</dd>
+                            <dt>Entry reference</dt><dd class="number">@signal.ReferenceEntryPrice</dd>
+                            <dt>Stop-loss</dt><dd class="number">@signal.StopLoss</dd>
+                            <dt>Take-profit</dt><dd class="number">@signal.TakeProfit</dd>
+                            <dt>Technical score</dt><dd class="number">@signal.TechnicalScore <span class="detail">(not a probability)</span></dd>
+                        </dl>
+                        @if (signal.SupportingIndicators.Count > 0)
+                        {
+                            <table class="indicators">
+                                <thead><tr><th>Indicator</th><th>Value</th></tr></thead>
+                                <tbody>
+                                    @foreach (var indicator in signal.SupportingIndicators)
+                                    {
+                                        <tr><td>@indicator[0]</td><td class="number">@indicator[1]</td></tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                        <p class="explanation">@signal.Explanation</p>
+                    }
+                    else if (item.Evaluation is { } evaluation)
+                    {
+                        <p class="explanation">@evaluation.Explanation</p>
+                        @if (evaluation.EntryConditions.Count > 0)
+                        {
+                            <ul class="conditions">
+                                @foreach (var condition in evaluation.EntryConditions)
+                                {
+                                    <li class="@(condition.Passed ? "passed" : "failed")">
+                                        @condition.Name: @(condition.Passed ? "passed" : "failed")
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    }
+
+                    @if (item.Reasons.Count > 0)
+                    {
+                        <p class="reasons"><span class="label">Reasons</span> @string.Join(", ", item.Reasons)</p>
+                    }
+                </article>
+            }
+        </section>
+    }
+}
+
+@code {
+    private SignalsRefreshCoordinator? _coordinator;
+    private IDisposable? _subscription;
+
+    private SignalsViewState View => _coordinator!.State;
+
+    protected override void OnInitialized()
+    {
+        _coordinator = new SignalsRefreshCoordinator(
+            BackendApi.GetLatestSignalsAsync,
+            () => InvokeAsync(StateHasChanged),
+            StreamStatus,
+            TimeProvider);
+        // Subscribe before the first fetch so no invalidation between the two is missed.
+        _subscription = RealtimeSubscriber.Subscribe(update =>
+        {
+            _coordinator.Handle(update);
+            return Task.CompletedTask;
+        });
+        _coordinator.RequestRefresh();
+    }
+
+    private void Refresh() => _coordinator?.RequestRefresh();
+
+    private static string StatusText(string status) => status switch
+    {
+        LatestSignalStatuses.Signal => "Signal",
+        LatestSignalStatuses.NoSignal => "No signal",
+        LatestSignalStatuses.NotCurrent => "Not current",
+        _ => "Unknown",
+    };
+
+    private static string StreamText(BackendEventStreamState state) => state switch
+    {
+        BackendEventStreamState.Connected => "Live updates active",
+        BackendEventStreamState.Connecting => "Live updates connecting...",
+        BackendEventStreamState.Disconnected => "Live updates unavailable",
+        _ => "Live updates disabled; use Refresh",
+    };
+
+    private static string StreamCss(BackendEventStreamState state) => state.ToString().ToLowerInvariant();
+
+    private static string DescribeError(BackendApiError error) => error.Code switch
+    {
+        "scanner_disabled" => "The scanner is disabled, so there are no signals.",
+        "no_scan_available" => "The scanner has not completed a scan yet.",
+        "last_scan_failed" => "The latest scan failed; no signals are available.",
+        _ => error.Describe() + ".",
+    };
+
+    private static string FormatTimestamp(DateTimeOffset? value) =>
+        value?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? "-";
+
+    public async ValueTask DisposeAsync()
+    {
+        _subscription?.Dispose();
+        if (_coordinator is not null)
+        {
+            await _coordinator.DisposeAsync();
+        }
+    }
+}

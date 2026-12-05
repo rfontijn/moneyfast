@@ -64,16 +64,16 @@ class BitvavoPaperInputs:
             async with asyncio.timeout(self._timeout):
                 connection = await self._transport.connect(EXCHANGE_URL)
                 yield connection
-        except (TransportError, TimeoutError):
+        except TransportError, TimeoutError:
             raise PaperInputsUnavailableError("exchange_unavailable") from None
-        except (ValidationError, ValueError, OverflowError, RecursionError):
+        except ValidationError, ValueError, OverflowError, RecursionError:
             raise PaperInputsUnavailableError("exchange_payload_invalid") from None
         finally:
             if connection is not None:
                 try:
                     async with asyncio.timeout(self._timeout):
                         await connection.close()
-                except (TransportError, TimeoutError):
+                except TransportError, TimeoutError:
                     logger.warning(
                         "Paper input connection close failed",
                         extra={"event": "paper.provider_close_failed", "provider": "bitvavo"},
@@ -85,9 +85,7 @@ class BitvavoPaperInputs:
             raise PaperInputsUnavailableError("source_unavailable")
 
     @staticmethod
-    async def _receive(
-        connection: WebSocketConnection, action: str, request_id: int
-    ) -> object:
+    async def _receive(connection: WebSocketConnection, action: str, request_id: int) -> object:
         for _ in range(20):
             raw = json.loads(await connection.receive())
             if not isinstance(raw, dict):
@@ -108,9 +106,7 @@ class BitvavoPaperInputs:
                 return payload
         raise PaperInputsUnavailableError("exchange_response_missing")
 
-    async def get_quote(
-        self, instrument: Instrument, mapping: ProviderInstrumentMapping
-    ) -> Ticker:
+    async def get_quote(self, instrument: Instrument, mapping: ProviderInstrumentMapping) -> Ticker:
         self._check_mapping(mapping)
         if (
             mapping.instrument_id != instrument.id

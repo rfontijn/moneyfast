@@ -1,8 +1,7 @@
 # TASK-017C - Betrouwbare marktinputs en beveiligde paper-trading-API
 
-Status: in uitvoering. Alleen implementatie is geautoriseerd. Onafhankelijke review,
-diffakkoord, verificatie en commit zijn afzonderlijke stappen. TASK-017 als geheel
-blijft onafgerond. TASK-017B en TASK-017D zijn volgens gebruikersmelding gecommit.
+Status: afgerond en gecommit. Implementatie, review, diffakkoord, verificatie en commit zijn
+afzonderlijke stappen. TASK-017 als geheel is afgerond en gecommit.
 
 ## 1. Doel en grenzen
 

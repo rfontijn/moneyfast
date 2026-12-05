@@ -80,6 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.include_router(router)
+    if settings.realtime_events_enabled:
+        from app.api.v1 import events
+
+        app.include_router(events.router, tags=["realtime"])
     if settings.paper_trading_api_enabled:
         from app.api.v1 import paper
 

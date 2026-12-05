@@ -1,7 +1,7 @@
 # TASK-017A - Pure paper-voorstellen en gesimuleerde entry
 
-Status: in uitvoering. Implementatie, review, diffakkoord, verificatie en commit zijn
-afzonderlijke fasen. TASK-017 als geheel is nog niet afgerond.
+Status: afgerond en gecommit. Implementatie, review, diffakkoord, verificatie en commit zijn
+afzonderlijke fasen. TASK-017 als geheel is afgerond en gecommit.
 
 ## Doel en grenzen
 Een pure, deterministische domeinkern voor een LONG crypto-spot paper-voorstel, annulering

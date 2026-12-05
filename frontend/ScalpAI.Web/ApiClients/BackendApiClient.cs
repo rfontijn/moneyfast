@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ScalpAI.Web.Models;
@@ -14,9 +15,33 @@ public sealed partial class BackendApiClient(HttpClient client, ILogger<BackendA
 {
     public const string LivenessPath = "api/v1/health/live";
     public const string ReadinessPath = "api/v1/health/ready";
+    public const string LatestSignalsPath = "api/v1/signals/latest";
+
+    /// <summary>Scanner unavailability codes the backend returns with HTTP 503 (TASK-013).</summary>
+    public static readonly IReadOnlySet<string> ScannerUnavailableCodes =
+        new HashSet<string>(StringComparer.Ordinal) { "scanner_disabled", "no_scan_available", "last_scan_failed" };
+
+    private const int MaxErrorBodyBytes = 4096;
 
     public Task<BackendApiResult<HealthStatusResponse>> GetLivenessAsync(CancellationToken cancellationToken) =>
         GetHealthAsync(LivenessPath, cancellationToken);
+
+    /// <summary>
+    /// Latest advisory signals. A known scanner 503 reason is kept in <see cref="BackendApiError.Code"/>;
+    /// malformed JSON or a response violating the contract is an error, never an empty list.
+    /// </summary>
+    public async Task<BackendApiResult<LatestSignalsResponse>> GetLatestSignalsAsync(CancellationToken cancellationToken)
+    {
+        var result = await GetAsync<LatestSignalsResponse>(
+            LatestSignalsPath, cancellationToken, readServiceUnavailableCode: true);
+        if (result.Value is { } value && !value.IsValid())
+        {
+            LogInvalidResponse(LatestSignalsPath, "ContractViolation");
+            return BackendApiResult<LatestSignalsResponse>.Failure(new(BackendApiErrorKind.InvalidResponse));
+        }
+
+        return result;
+    }
 
     public Task<BackendApiResult<HealthStatusResponse>> GetReadinessAsync(CancellationToken cancellationToken) =>
         GetHealthAsync(ReadinessPath, cancellationToken);
@@ -34,7 +59,8 @@ public sealed partial class BackendApiClient(HttpClient client, ILogger<BackendA
         return result;
     }
 
-    private async Task<BackendApiResult<T>> GetAsync<T>(string path, CancellationToken cancellationToken)
+    private async Task<BackendApiResult<T>> GetAsync<T>(
+        string path, CancellationToken cancellationToken, bool readServiceUnavailableCode = false)
         where T : class
     {
         var started = Stopwatch.GetTimestamp();
@@ -45,7 +71,10 @@ public sealed partial class BackendApiClient(HttpClient client, ILogger<BackendA
             if (!response.IsSuccessStatusCode)
             {
                 LogUnexpectedStatus(path, statusCode, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-                return BackendApiResult<T>.Failure(new(BackendApiErrorKind.UnexpectedStatus, statusCode));
+                var code = readServiceUnavailableCode && response.StatusCode == HttpStatusCode.ServiceUnavailable
+                    ? await ReadScannerCodeAsync(response, cancellationToken)
+                    : null;
+                return BackendApiResult<T>.Failure(new(BackendApiErrorKind.UnexpectedStatus, statusCode, code));
             }
 
             if (!IsJson(response.Content.Headers.ContentType?.MediaType))
@@ -79,6 +108,49 @@ public sealed partial class BackendApiClient(HttpClient client, ILogger<BackendA
         {
             LogInvalidResponse(path, exception.GetType().Name);
             return BackendApiResult<T>.Failure(new(BackendApiErrorKind.InvalidResponse));
+        }
+    }
+
+    /// <summary>
+    /// Reads <c>{"detail":{"code":...}}</c> from a bounded 503 body and keeps the code only when it is a
+    /// known scanner code, so arbitrary backend text never reaches the UI.
+    /// </summary>
+    private static async Task<string?> ReadScannerCodeAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (!IsJson(response.Content.Headers.ContentType?.MediaType) ||
+            response.Content.Headers.ContentLength is > MaxErrorBodyBytes)
+        {
+            return null;
+        }
+
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var buffer = new byte[MaxErrorBodyBytes + 1];
+            var length = 0;
+            int read;
+            while (length < buffer.Length &&
+                   (read = await stream.ReadAsync(buffer.AsMemory(length), cancellationToken)) > 0)
+            {
+                length += read;
+            }
+
+            if (length > MaxErrorBodyBytes)
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+            return document.RootElement is { ValueKind: JsonValueKind.Object } root &&
+                   root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.Object &&
+                   detail.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+                   code.GetString() is { } value && ScannerUnavailableCodes.Contains(value)
+                ? value
+                : null;
+        }
+        catch (Exception exception) when (exception is JsonException or HttpRequestException or IOException)
+        {
+            return null;
         }
     }
 

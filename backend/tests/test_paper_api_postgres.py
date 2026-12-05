@@ -8,18 +8,6 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.application import create_app
-from app.core.config import Settings
-from app.domain.market import InstrumentId, TimeFrame
-from app.infrastructure.persistence import InstrumentRepository, SignalRepository
-from app.paper_trading.gateway import PaperGateway
-from app.paper_trading.inputs import (
-    PaperInputsUnavailableError,
-    RepositoryPaperInputStore,
-    SignalKey,
-)
-from app.paper_trading.service import PaperTradingService
 from test_paper_api import HEADERS, MAPPING, ROOT, create_body, harness, paper_settings
 from test_paper_trading_service import (
     INITIAL_CASH,
@@ -32,6 +20,18 @@ from test_paper_trading_service import (
     make_policy,
 )
 from test_paper_trading_service import sessions as postgres_sessions
+
+from app.application import create_app
+from app.core.config import Settings
+from app.domain.market import InstrumentId, TimeFrame
+from app.infrastructure.persistence import InstrumentRepository, SignalRepository
+from app.paper_trading.gateway import PaperGateway
+from app.paper_trading.inputs import (
+    PaperInputsUnavailableError,
+    RepositoryPaperInputStore,
+    SignalKey,
+)
+from app.paper_trading.service import PaperTradingService
 
 pytestmark = pytest.mark.asyncio
 sessions = postgres_sessions
@@ -119,9 +119,11 @@ async def test_api_creation_to_atomic_simulated_fill(
                 return ticker
 
             fake.quotes.get_quote.side_effect = synchronized_quote
-            responses = await asyncio.gather(
-                client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve"),
-                client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve"),
+            responses = list(
+                await asyncio.gather(
+                    client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve"),
+                    client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve"),
+                )
             )
         else:
             responses = [await client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve")]

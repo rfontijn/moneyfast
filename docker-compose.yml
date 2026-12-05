@@ -44,6 +44,9 @@ services:
       MARKET_SCANNER_TARGETS: ${MARKET_SCANNER_TARGETS:-[]}
       MARKET_SCANNER_TIMEFRAMES: ${MARKET_SCANNER_TIMEFRAMES:-1m}
       SIGNAL_PERSISTENCE_ENABLED: ${SIGNAL_PERSISTENCE_ENABLED:-false}
+      # Opt-in invalidation stream for the frontend (TASK-018); the token stays on the internal network.
+      REALTIME_EVENTS_ENABLED: ${REALTIME_EVENTS_ENABLED:-false}
+      REALTIME_EVENTS_TOKEN: ${REALTIME_EVENTS_TOKEN:-}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:
@@ -67,6 +70,9 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
       Backend__BaseUrl: http://backend:8000/
+      # Both sides of the realtime opt-in share one switch and the same server-to-server token.
+      BackendEvents__Enabled: ${REALTIME_EVENTS_ENABLED:-false}
+      BackendEvents__Token: ${REALTIME_EVENTS_TOKEN:-}
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-5157}:8080"
     depends_on:

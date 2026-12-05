@@ -1,7 +1,7 @@
 # TASK-017B - Persistente paper-administratie
 
 Status: afgerond en gecommit. Implementatie, review, diffakkoord, verificatie en commit zijn
-afzonderlijke fasen. TASK-017 als geheel is nog niet afgerond.
+afzonderlijke fasen. TASK-017 als geheel is afgerond en gecommit.
 
 ## Doel en grenzen
 Een persistente paper-administratie rond de pure 017A-kern: een paper-account per

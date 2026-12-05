@@ -19,6 +19,13 @@ builder.Services.AddOptions<BackendOptions>()
     .ValidateOnStart();
 builder.Services.AddOptions<RealtimeOptions>()
     .Bind(builder.Configuration.GetSection(RealtimeOptions.SectionName));
+builder.Services.AddOptions<BackendEventsOptions>()
+    .Bind(builder.Configuration.GetSection(BackendEventsOptions.SectionName))
+    .ValidateDataAnnotations()
+    // A fixed message: the configured token value must never appear in validation errors.
+    .Validate(BackendEventsOptions.HasValidToken,
+        "BackendEvents:Token must be a generated 43-256 character URL-safe token when BackendEvents:Enabled is true.")
+    .ValidateOnStart();
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpClient<BackendApiClient>((services, client) =>
@@ -35,6 +42,12 @@ builder.Services.AddSignalR();
 builder.Services.AddSingleton<RealtimeUpdateService>();
 builder.Services.AddSingleton<IRealtimeUpdatePublisher>(services => services.GetRequiredService<RealtimeUpdateService>());
 builder.Services.AddSingleton<IRealtimeUpdateSubscriber>(services => services.GetRequiredService<RealtimeUpdateService>());
+
+// One backend event stream consumer per frontend process, never one per browser.
+builder.Services.AddSingleton<BackendEventStreamStatus>();
+builder.Services.AddSingleton<IBackendEventStreamStatus>(services => services.GetRequiredService<BackendEventStreamStatus>());
+builder.Services.AddSingleton<IBackendEventConnectionFactory, ClientWebSocketConnectionFactory>();
+builder.Services.AddHostedService<BackendEventStreamService>();
 
 builder.Services.AddHealthChecks().AddCheck<BackendReadinessHealthCheck>("backend");
 

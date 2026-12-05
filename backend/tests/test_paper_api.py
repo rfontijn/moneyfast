@@ -13,6 +13,14 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr, ValidationError
+from test_paper_trading_service import (
+    PROPOSAL_ID,
+    T0,
+    make_limits,
+    make_market,
+    make_policy,
+    risk_input,
+)
 
 from app.application import create_app
 from app.core.config import Settings
@@ -30,14 +38,6 @@ from app.paper_trading.service import (
     PaperTradingService,
 )
 from app.risk import RiskLimits
-from test_paper_trading_service import (
-    PROPOSAL_ID,
-    T0,
-    make_limits,
-    make_market,
-    make_policy,
-    risk_input,
-)
 
 TOKEN = "synthetic-operator-token-" + "x" * 43
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
@@ -189,7 +189,9 @@ async def test_default_off_has_no_routes_or_providers(
         assert not hasattr(app.state, "paper_gateway")
         factory.assert_not_called()
     assert not any(path.startswith(ROOT) for path in app.openapi()["paths"])
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
         assert (await client.post(f"{ROOT}/proposals", json=create_body())).status_code == 404
         assert (await client.get("/api/v1/health/live")).status_code == 200
 
@@ -244,7 +246,9 @@ async def test_auth_precedes_every_dependency(
 ) -> None:
     app = create_app(paper_settings(settings))
     # There is deliberately no database or gateway state, and even the JSON is invalid.
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
         response = await client.request(
             method,
             ROOT + path,
@@ -268,7 +272,8 @@ def test_openapi_uses_bearer_for_all_paper_routes(paper_app: FastAPI) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "field", ["ticker", "fee_rates", "portfolio", "evaluated_at", "risk_limits", "policy", "quantity"]
+    "field",
+    ["ticker", "fee_rates", "portfolio", "evaluated_at", "risk_limits", "policy", "quantity"],
 )
 async def test_client_cannot_supply_financial_inputs(
     paper_client: AsyncClient, paper_harness: Harness, field: str
@@ -374,9 +379,7 @@ async def test_provider_failure_leaves_pending_untouched(
     await paper_client.post(f"{ROOT}/proposals", json=create_body())
     before = paper_harness.proposals[PROPOSAL_ID]
 
-    async def unavailable(
-        instrument: Instrument, mapping: ProviderInstrumentMapping
-    ) -> None:
+    async def unavailable(instrument: Instrument, mapping: ProviderInstrumentMapping) -> None:
         await asyncio.Event().wait()
 
     paper_harness.quotes.get_quote.side_effect = (
@@ -425,7 +428,9 @@ async def test_changed_terms_terminally_reject_without_fill(
 ) -> None:
     await paper_client.post(f"{ROOT}/proposals", json=create_body())
     rates = make_market().fee_rates.model_copy(update={"taker_fee_rate": Decimal("0.005")})
-    paper_harness.fees.get_account_fees.return_value = AccountFeeSnapshot(mapping=MAPPING, rates=rates)
+    paper_harness.fees.get_account_fees.return_value = AccountFeeSnapshot(
+        mapping=MAPPING, rates=rates
+    )
     response = await paper_client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve")
     assert response.status_code == 200
     assert response.json()["status"] == "rejected"

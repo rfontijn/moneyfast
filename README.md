@@ -1177,8 +1177,30 @@ engine, strategy (default `ema_trend_rsi`) and signal engine, and simulates entr
 the next open, stop/target and strategy exits with explicit static assumptions for
 fees, spread, slippage, price and quantity steps and minimums. There is no API,
 database, clock or network; fills are simulations, never orders or paper-account
-mutations. The results carry no performance report (TASK-021) and no claim of future
+mutations. `BacktestResult` itself carries no performance figures and no claim of future
 profitability. See [docs/tasks/TASK-020.md](docs/tasks/TASK-020.md).
+
+### Performance report
+
+`build_performance_report(result)` turns one completed `BacktestResult` into a strict,
+immutable `BacktestPerformanceReport` without re-running the simulation or creating
+fills. It carries the run provenance (configuration, assumptions, strategy id, version
+and configuration, signal and indicator settings, candle counts) and:
+
+- money in the quote asset: starting and final cash, final equity, realized, unrealized
+  and total PnL (`total_pnl = final_equity - starting_cash = realized + unrealized`),
+  fees paid on booked fills and whether an open end position is valued in;
+- `total_return` as a fraction (`0.05` is 5%), not annualised;
+- closed-trade counts (win > 0, loss < 0, break-even = 0 on net PnL), win rate, gross
+  profit and loss of net trade amounts, profit factor and average trade PnL, plus
+  rejected entry attempts per reason; undefined ratios are `None`, never zero or infinity;
+- maximum drawdown on candle closes from `starting_cash` at the window start: fraction,
+  its amount, and the peak and trough times. Intrabar drawdown is not measured.
+
+Ratios use a local 34-digit `ROUND_HALF_EVEN` context; amounts are exact. Decimal values
+serialize as JSON strings. An inconsistent result raises `BacktestReportError`. The report
+describes this simulation only; it is no evidence of future profit. See
+[docs/tasks/TASK-021.md](docs/tasks/TASK-021.md).
 
 ## Checks
 

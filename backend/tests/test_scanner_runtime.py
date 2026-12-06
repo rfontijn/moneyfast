@@ -275,6 +275,25 @@ async def test_start_is_idempotent_and_overlapping_ticks_are_skipped() -> None:
     assert runtime.status().state is ScannerState.STOPPED
 
 
+async def test_scanner_can_start_stop_start_without_a_leaked_scheduler() -> None:
+    service = fake_service()
+    runtime = ScannerRuntime(True, service)
+
+    await runtime.start()
+    await asyncio.sleep(0)
+    first = runtime._task
+    await runtime.stop()
+    await runtime.start()
+    await asyncio.sleep(0)
+    second = runtime._task
+    await runtime.stop()
+
+    assert first is not None and second is not None and first is not second
+    assert first.done() and second.done()
+    assert service.scan.await_count == 2
+    assert runtime.status().state is ScannerState.STOPPED
+
+
 @pytest.mark.parametrize(
     ("start", "expected"),
     [

@@ -262,6 +262,51 @@ async def test_service_stops_providers_in_reverse_order_even_on_failure() -> Non
     assert [status.source for status in service.statuses()] == ["a", "b"]
 
 
+@pytest.mark.asyncio
+async def test_provider_and_aggregation_lifecycles_are_independently_reusable() -> None:
+    calls: list[str] = []
+
+    class FakeAggregation:
+        def __init__(self) -> None:
+            self.writer = MagicMock()
+            self.writer.pending = 0
+
+        async def start(self) -> None:
+            calls.append("aggregation_start")
+
+        async def stop(self) -> None:
+            calls.append("aggregation_stop")
+
+        async def pause(self) -> None:
+            calls.append("aggregation_stop")
+
+    service = MarketDataService(
+        MarketDataEventBus(),
+        [FakeProvider("provider", calls)],
+        FakeAggregation(),  # type: ignore[arg-type]
+    )
+
+    await service.start_aggregation()
+    await service.start_providers()
+    await service.stop_providers()
+    await service.stop_aggregation()
+    await service.start_aggregation()
+    await service.start_providers()
+    await service.stop_providers()
+    await service.stop_aggregation()
+
+    assert calls == [
+        "aggregation_start",
+        "start:provider",
+        "stop:provider",
+        "aggregation_stop",
+        "aggregation_start",
+        "start:provider",
+        "stop:provider",
+        "aggregation_stop",
+    ]
+
+
 def test_service_factory_creates_bitvavo_adapter_only_when_enabled(settings: Settings) -> None:
     disabled = create_market_data_service(settings, MagicMock())
     enabled = create_market_data_service(

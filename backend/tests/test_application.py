@@ -53,24 +53,55 @@ async def test_scanner_lifecycle_is_inside_market_data_lifecycle(
     database.session_factory = MagicMock()
     database.dispose = operation("database_stopped")
     market_data = MagicMock()
-    market_data.start = operation("market_data_started")
-    market_data.stop = operation("market_data_stopped")
+    market_data.start_aggregation = operation("aggregation_started")
+    market_data.start_providers = operation("provider_started")
+    market_data.stop_providers = operation("provider_stopped")
+    market_data.stop_aggregation = operation("aggregation_stopped")
+    market_data.stop = operation("market_data_final_stop")
     scanner = MagicMock()
     scanner.start = operation("scanner_started")
     scanner.stop = operation("scanner_stopped")
+    recorder = MagicMock()
+    recorder.start = operation("recorder_started")
+    recorder.stop = operation("recorder_stopped")
+
+    class Repository:
+        async def load(self) -> dict[str, object]:
+            return {}
+
     monkeypatch.setattr("app.application.Database", lambda _: database)
     monkeypatch.setattr("app.application.configure_logging", MagicMock())
     monkeypatch.setattr("app.application.create_market_data_service", lambda *_: market_data)
     monkeypatch.setattr("app.application.create_scanner", lambda *_: scanner)
+    monkeypatch.setattr("app.application.create_signal_recorder", lambda *_: recorder)
+    monkeypatch.setattr("app.application.RuntimeRepository", lambda *_: Repository())
+    settings = settings.model_copy(
+        update={
+            "bitvavo_enabled": True,
+            "candle_aggregation_enabled": True,
+            "market_scanner_enabled": True,
+            "signal_persistence_enabled": True,
+        }
+    )
     app = create_app(settings)
 
     async with app.router.lifespan_context(app):
-        assert events == ["market_data_started", "scanner_started"]
+        assert events == [
+            "aggregation_started",
+            "provider_started",
+            "scanner_started",
+            "recorder_started",
+        ]
 
     assert events == [
-        "market_data_started",
+        "aggregation_started",
+        "provider_started",
         "scanner_started",
+        "recorder_started",
+        "recorder_stopped",
         "scanner_stopped",
-        "market_data_stopped",
+        "provider_stopped",
+        "aggregation_stopped",
+        "market_data_final_stop",
         "database_stopped",
     ]

@@ -1,6 +1,7 @@
 """Application factory, resource lifecycle, and HTTP logging."""
 
 import logging
+import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from time import perf_counter
@@ -9,13 +10,15 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api.v1.router import router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Database
+from app.infrastructure.persistence.runtime_repository import RuntimeRepository
 from app.market_data.service import create_market_data_service
+from app.runtime_control.controller import RuntimeAction, RuntimeController
 from app.scanner.runtime import create_scanner
 from app.signals.recorder import create_signal_recorder
 
@@ -38,36 +41,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.market_data = market_data
         scanner = create_scanner(settings, database.session_factory, market_data)
         app.state.scanner = scanner
-        recorder = create_signal_recorder(settings, scanner, database.session_factory)
-        app.state.signal_recorder = recorder
+        recorder = (
+            create_signal_recorder(settings, scanner, database.session_factory)
+            if settings.signal_persistence_enabled
+            else None
+        )
+        if recorder is not None:
+            app.state.signal_recorder = recorder
+        allowed = {
+            "market_data_stream": settings.bitvavo_enabled,
+            "candle_aggregation": settings.candle_aggregation_enabled,
+            "market_scanner": settings.market_scanner_enabled,
+            "signal_persistence": settings.signal_persistence_enabled,
+            "paper_trading": settings.paper_trading_api_enabled,
+        }
+        operations: dict[str, RuntimeAction | None] = {
+            "market_data_stream": (
+                RuntimeAction(market_data.start_providers, market_data.stop_providers)
+                if settings.bitvavo_enabled
+                else None
+            ),
+            "candle_aggregation": (
+                RuntimeAction(market_data.start_aggregation, market_data.stop_aggregation)
+                if settings.candle_aggregation_enabled
+                else None
+            ),
+            "market_scanner": (
+                RuntimeAction(scanner.start, scanner.stop)
+                if settings.market_scanner_enabled
+                else None
+            ),
+            "signal_persistence": (
+                RuntimeAction(recorder.start, recorder.stop)
+                if recorder is not None
+                else None
+            ),
+            "paper_trading": None,
+        }
+        runtime_controller = RuntimeController(
+            RuntimeRepository(database.session_factory), allowed, operations
+        )
+        app.state.runtime_controller = runtime_controller
         logger.info(
             "Application started",
             extra={"event": "application_started", "environment": settings.app_environment},
         )
         try:
-            # Providers connect in the background; startup never waits for an exchange.
-            await market_data.start()
-            await scanner.start()
-            await recorder.start()
+            await runtime_controller.initialize()
             yield
         finally:
-            try:
-                await recorder.stop()
-            finally:
+            await runtime_controller.shutdown()
+            await market_data.stop()
+            del app.state.runtime_controller
+            if recorder is not None:
                 del app.state.signal_recorder
-                try:
-                    await scanner.stop()
-                finally:
-                    del app.state.scanner
-                    try:
-                        await market_data.stop()
-                    finally:
-                        del app.state.market_data
-                        if settings.paper_trading_api_enabled:
-                            del app.state.paper_gateway
-                        await database.dispose()
-                        del app.state.database
-                        logger.info("Application stopped", extra={"event": "application_stopped"})
+            del app.state.scanner
+            del app.state.market_data
+            if settings.paper_trading_api_enabled:
+                del app.state.paper_gateway
+            await database.dispose()
+            del app.state.database
+            logger.info("Application stopped", extra={"event": "application_stopped"})
 
     development = settings.app_environment == "Development"
     app = FastAPI(
@@ -114,6 +148,73 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     headers={**(exc.headers or {}), "Cache-Control": "no-store"},
                 )
             response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+    if settings.admin_api_enabled:
+        from app.api.v1 import admin
+
+        app.include_router(admin.router)
+        if not settings.paper_trading_api_enabled:
+
+            @app.exception_handler(Exception)
+            async def admin_internal_error(request: Request, exc: Exception) -> Response:
+                logger.error(
+                    "Unhandled request failure",
+                    extra={
+                        "event": "request.failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                headers = (
+                    {"Cache-Control": "no-store"}
+                    if admin.is_admin_path(request)
+                    else {}
+                )
+                return PlainTextResponse(
+                    "Internal Server Error", status_code=500, headers=headers
+                )
+
+        @app.middleware("http")
+        async def admin_boundary(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            if not admin.is_admin_path(request):
+                return await call_next(request)
+            expected = settings.admin_api_token
+            authorization = request.headers.get("authorization", "")
+            scheme, _, supplied = authorization.partition(" ")
+            if (
+                expected is None
+                or scheme.lower() != "bearer"
+                or not supplied
+                or not secrets.compare_digest(
+                    supplied.encode("utf-8"), expected.get_secret_value().encode("utf-8")
+                )
+            ):
+                return JSONResponse(
+                    {"detail": "Administrator authentication required"},
+                    status_code=401,
+                    headers={
+                        "WWW-Authenticate": "Bearer",
+                        "Cache-Control": "no-store",
+                    },
+                )
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                logger.error(
+                    "Runtime administration request failed",
+                    extra={
+                        "event": "runtime.admin_request_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                return PlainTextResponse(
+                    "Internal Server Error",
+                    status_code=500,
+                    headers={"Cache-Control": "no-store"},
+                )
             response.headers["Cache-Control"] = "no-store"
             return response
 

@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     realtime_events_enabled: bool = False
     realtime_events_token: SecretStr | None = None
 
+    admin_api_enabled: bool = False
+    admin_api_token: SecretStr | None = None
+
     @field_validator("paper_trading_risk_limits", "paper_trading_policy", mode="before")
     @classmethod
     def _parse_paper_models(cls, value: object, info: ValidationInfo) -> object:
@@ -160,6 +163,26 @@ class Settings(BaseSettings):
             for other in others
         ):
             raise ValueError("The realtime events token must differ from every other credential")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_admin_api(self) -> Self:
+        if not self.admin_api_enabled:
+            return self
+        token = self.admin_api_token
+        if token is None or not re.fullmatch(r"[A-Za-z0-9_-]{43,256}", token.get_secret_value()):
+            raise ValueError("Enabled admin API requires a separately generated admin token")
+        others = (
+            self.paper_trading_operator_token,
+            self.realtime_events_token,
+            self.paper_bitvavo_api_key,
+            self.paper_bitvavo_api_secret,
+        )
+        if any(
+            other is not None and other.get_secret_value() == token.get_secret_value()
+            for other in others
+        ):
+            raise ValueError("The admin API token must differ from every other credential")
         return self
 
     @property

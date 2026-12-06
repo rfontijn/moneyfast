@@ -318,7 +318,7 @@ async def test_stop_after_a_failed_task_does_not_raise(
 ) -> None:
     recorder = make_recorder(scanner, store)
 
-    async def failing_run() -> None:
+    async def failing_run(stop_event: asyncio.Event) -> None:
         raise RuntimeError("task failure")
 
     monkeypatch.setattr(recorder, "_run", failing_run)
@@ -394,7 +394,7 @@ async def test_disabled_recorder_starts_no_task(scanner: ScannerRuntime, store: 
     await recorder.stop()
 
 
-async def test_stop_cancels_the_task_and_is_idempotent(
+async def test_stop_finishes_cleanly_and_is_idempotent(
     scanner: ScannerRuntime, store: FakeStore
 ) -> None:
     recorder = make_recorder(scanner, store)
@@ -409,8 +409,48 @@ async def test_stop_cancels_the_task_and_is_idempotent(
     await recorder.stop()
 
     assert task is not None
-    assert task.cancelled()
+    assert task.done()
+    assert not task.cancelled()
     assert recorder.running is False
+
+
+async def test_recorder_can_restart_without_a_duplicate_task(
+    scanner: ScannerRuntime, store: FakeStore
+) -> None:
+    recorder = make_recorder(scanner, store)
+
+    await recorder.start()
+    first = recorder._task
+    await recorder.stop()
+    await recorder.start()
+    second = recorder._task
+    await recorder.stop()
+
+    assert first is not None and second is not None
+    assert first is not second
+    assert first.done() and second.done()
+
+
+async def test_stop_waits_for_an_in_flight_poll(
+    scanner: ScannerRuntime, store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recorder = make_recorder(scanner, store)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked_poll() -> bool:
+        entered.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(recorder, "poll_once", blocked_poll)
+    await recorder.start()
+    await entered.wait()
+    stopping = asyncio.create_task(recorder.stop())
+    await asyncio.sleep(0)
+    assert not stopping.done()
+    release.set()
+    await stopping
+    assert recorder._task is None
 
 
 async def test_poll_interval_must_be_positive(scanner: ScannerRuntime, store: FakeStore) -> None:

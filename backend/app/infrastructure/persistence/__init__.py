@@ -16,6 +16,11 @@ from app.infrastructure.persistence.paper_records import (
     PaperProposalRecord,
 )
 from app.infrastructure.persistence.paper_repository import PaperRepository
+from app.infrastructure.persistence.runtime_records import (
+    RuntimeComponentChangeRecord,
+    RuntimeComponentSettingRecord,
+)
+from app.infrastructure.persistence.runtime_repository import RuntimeRepository
 from app.infrastructure.persistence.signal_records import SignalRecord
 from app.infrastructure.persistence.signal_repository import SignalInsertResult, SignalRepository
 
@@ -30,6 +35,9 @@ __all__ = [
     "PaperPositionRecord",
     "PaperProposalRecord",
     "PaperRepository",
+    "RuntimeComponentChangeRecord",
+    "RuntimeComponentSettingRecord",
+    "RuntimeRepository",
     "SignalInsertResult",
     "SignalRecord",
     "SignalRepository",

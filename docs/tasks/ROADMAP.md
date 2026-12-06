@@ -30,4 +30,9 @@
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Afgerond en gecommit |
 | TASK-020 | Backtesting-engine: chronologisch, geen look-ahead, met fees en slippage | 012, 015 | Afgerond en gecommit |
 | TASK-021 | Rapportage van strategieprestaties | 020 | Afgerond |
+| TASK-022A | Backend: runtime-bediening van toegestane backendonderdelen | – | In uitvoering |
+| TASK-022B | Blazor-pagina voor runtime-bediening | 022A | Gepland |
+| TASK-023 | Historische candles ophalen bij Bitvavo | – | Gepland |
+| TASK-024 | Backtest-jobs en backtestpagina | 020, 021, 023 | Gepland |
+| TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld; eerst ontwerp | 016, 017, 022 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

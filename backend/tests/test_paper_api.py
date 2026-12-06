@@ -319,6 +319,70 @@ async def test_create_read_retry_cancel_and_terminal_retry(
 
 
 @pytest.mark.asyncio
+async def test_runtime_pause_blocks_create_and_approve_but_allows_reads_and_cancel(
+    paper_client: AsyncClient, paper_app: FastAPI
+) -> None:
+    class Gate:
+        running = True
+
+        def is_running(self, component_id: str) -> bool:
+            assert component_id == "paper_trading"
+            return self.running
+
+    gate = Gate()
+    paper_app.state.runtime_controller = gate
+    created = await paper_client.post(f"{ROOT}/proposals", json=create_body())
+    assert created.status_code == 201
+
+    gate.running = False
+    paused_create = await paper_client.post(f"{ROOT}/proposals", json=create_body())
+    paused_approve = await paper_client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve")
+    assert paused_create.status_code == paused_approve.status_code == 409
+    assert paused_create.json()["detail"]["code"] == "paper_trading_paused"
+    assert paused_approve.json()["detail"]["code"] == "paper_trading_paused"
+    assert paused_create.headers["cache-control"] == "no-store"
+    assert (await paper_client.get(f"{ROOT}/proposals/{PROPOSAL_ID}")).status_code == 200
+    cancelled = await paper_client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+
+    gate.running = True
+    resumed_id = uuid4()
+    resumed_body = create_body()
+    resumed_body["proposal_id"] = str(resumed_id)
+    resumed_create = await paper_client.post(f"{ROOT}/proposals", json=resumed_body)
+    resumed_approve = await paper_client.post(f"{ROOT}/proposals/{resumed_id}/approve")
+    assert resumed_create.status_code == 201
+    assert resumed_approve.status_code == 200
+    assert resumed_approve.json()["status"] == "filled"
+
+
+@pytest.mark.asyncio
+async def test_runtime_pause_gate_works_with_asgi_root_path(
+    paper_app: FastAPI,
+) -> None:
+    class Gate:
+        def is_running(self, component_id: str) -> bool:
+            assert component_id == "paper_trading"
+            return False
+
+    paper_app.state.runtime_controller = Gate()
+    async with AsyncClient(
+        transport=ASGITransport(app=paper_app, root_path="/edge"),
+        base_url="http://testserver",
+        headers=HEADERS,
+    ) as client:
+        response = await client.post(
+            f"/edge{ROOT}/proposals",
+            json=create_body(),
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "paper_trading_paused"
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
 async def test_id_conflict_and_race_recovery(
     paper_client: AsyncClient, paper_harness: Harness
 ) -> None:

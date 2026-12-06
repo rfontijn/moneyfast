@@ -2,13 +2,15 @@
 
 import logging
 import secrets
+from collections.abc import Callable, Coroutine
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict
 
@@ -61,13 +63,38 @@ def get_gateway(
 
 
 Gateway = Annotated[PaperGateway, Depends(get_gateway)]
+
+
+class PaperRuntimeRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        original_handler = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            if self.name in {"create_proposal", "approve_proposal"}:
+                await require_operator(request, await bearer(request))
+                controller = getattr(request.app.state, "runtime_controller", None)
+                if controller is None or not controller.is_running("paper_trading"):
+                    return JSONResponse(
+                        {"detail": {"code": "paper_trading_paused"}},
+                        status_code=409,
+                        headers={"Cache-Control": "no-store"},
+                    )
+            return await original_handler(request)
+
+        return handler
+
+
 router = APIRouter(
     prefix="/api/v1/paper",
     tags=["paper"],
+    route_class=PaperRuntimeRoute,
     responses={
         401: {"description": "Missing or invalid operator bearer token."},
         404: {"description": "Stored signal, proposal or account not found."},
-        409: {"description": "Proposal ID conflict or account chronology conflict."},
+        409: {
+            "description": "Proposal ID conflict, account chronology conflict, "
+            "or runtime paper-trading pause."
+        },
         422: {"description": "Invalid input or rejected creation; stable reason codes."},
         503: {"description": "Trustworthy market inputs unavailable; no decision or mutation."},
     },
@@ -237,9 +264,19 @@ async def internal_error(request: Request, exc: Exception) -> Response:
         "Unhandled request failure",
         extra={"event": "request.failed", "error_type": type(exc).__name__},
     )
-    headers = {"Cache-Control": "no-store"} if is_paper_path(request) else {}
+    headers = (
+        {"Cache-Control": "no-store"}
+        if is_paper_path(request)
+        or request.url.path == "/api/v1/admin"
+        or request.url.path.startswith("/api/v1/admin/")
+        else {}
+    )
     return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
 
 
 def is_paper_path(request: Request) -> bool:
-    return request.url.path == "/api/v1/paper" or request.url.path.startswith("/api/v1/paper/")
+    path = request.scope.get("path", request.url.path)
+    root_path = request.scope.get("root_path", "")
+    if root_path and path.startswith(root_path):
+        path = path[len(root_path):] or "/"
+    return path == "/api/v1/paper" or path.startswith("/api/v1/paper/")

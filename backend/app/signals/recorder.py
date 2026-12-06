@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -46,8 +47,9 @@ class SignalRecorder:
         self._strategy = strategy
         self._engine = engine
         self._poll_interval_seconds = poll_interval_seconds
-        self._sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+        self._sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
         self._task: asyncio.Task[None] | None = None
+        self._stop_event: asyncio.Event | None = None
         self._last_scan_id: UUID | None = None
 
     @property
@@ -57,15 +59,18 @@ class SignalRecorder:
     async def start(self) -> None:
         if not self.enabled or self.running:
             return
-        self._task = asyncio.create_task(self._run(), name="signal-recorder")
+        self._stop_event = asyncio.Event()
+        self._task = asyncio.create_task(self._run(self._stop_event), name="signal-recorder")
         logger.info("Signal recorder started", extra={"event": "signals.recorder_started"})
 
     async def stop(self) -> None:
-        """Cancel the task; idempotent, and never re-raises a stored task failure."""
+        """Finish an in-flight poll before stopping; idempotent and safe to restart."""
         task, self._task = self._task, None
         if task is None:
             return
-        task.cancel()
+        stop_event, self._stop_event = self._stop_event, None
+        if stop_event is not None:
+            stop_event.set()
         try:
             await task
         except asyncio.CancelledError:
@@ -77,10 +82,26 @@ class SignalRecorder:
             )
         logger.info("Signal recorder stopped", extra={"event": "signals.recorder_stopped"})
 
-    async def _run(self) -> None:
-        while True:
+    async def _run(self, stop_event: asyncio.Event | None = None) -> None:
+        stop_event = stop_event or asyncio.Event()
+        while not stop_event.is_set():
             await self.poll_once()
-            await self._sleep(self._poll_interval_seconds)
+            sleeper = asyncio.create_task(self._sleep(self._poll_interval_seconds))
+            stopping = asyncio.create_task(stop_event.wait())
+            try:
+                done, _ = await asyncio.wait(
+                    (sleeper, stopping), return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                children = (sleeper, stopping)
+                for task in children:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*children, return_exceptions=True)
+            if sleeper in done:
+                await sleeper
+            if stopping in done:
+                return
 
     async def poll_once(self) -> bool:
         """Process the latest scan if it is new; return whether a scan was attempted.

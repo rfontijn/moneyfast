@@ -331,6 +331,51 @@ async def test_shutdown_flushes_pending_finalized_candles() -> None:
     assert len(h.store.rows) == 1
 
 
+async def test_aggregation_pause_restarts_without_finalizing_open_candles_or_leaking_tasks() -> None:
+    h = Harness(batch_size=100)
+
+    await h.service.start()
+    assert len(h.bus._subscriptions) == 1
+    h.stream(0)
+    h.trade("open", 10)
+    await h.service.pause()
+
+    assert len(h.bus._subscriptions) == 0
+    assert h.service._task is None
+    assert h.service._heartbeat_task is None
+    assert h.store.rows == {}
+    assert h.writer.pending == 0
+
+    await h.service.start()
+    assert len(h.bus._subscriptions) == 1
+    await h.service.pause()
+    assert len(h.bus._subscriptions) == 0
+    assert h.store.rows == {}
+
+
+async def test_short_aggregation_pause_marks_missed_interval_incomplete() -> None:
+    h = Harness(batch_size=100)
+    await h.service.start()
+    h.stream(0)
+    h.trade("before-pause", 10)
+    await h.service.tick()
+
+    await h.service.pause()
+    h.clock.set(11)  # shorter than the observation-stall threshold
+    await h.service.start()
+    h.stream(12)  # the provider resumes without an observed interruption event
+    h.trade("after-pause", 13)
+    await h.service.tick()
+
+    h.clock.set(65)
+    await h.service.tick()
+    await h.service.stop()
+
+    assert h.store.rows == {}
+    gaps = [event for event in h.published() if isinstance(event, CandleGapDetected)]
+    assert any(gap.reason is GapReason.INCOMPLETE for gap in gaps)
+
+
 async def test_shutdown_decides_due_intervals_and_discards_interrupted_ones() -> None:
     h = Harness(batch_size=100)
     h.stream(0)

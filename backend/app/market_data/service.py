@@ -34,16 +34,36 @@ class MarketDataService:
 
     async def start(self) -> None:
         # Consumers subscribe before providers publish, so no early trade is missed.
-        if self.candles is not None:
-            await self.candles.start()
+        await self.start_aggregation()
+        await self.start_providers()
+
+    async def stop(self) -> None:
+        try:
+            await self.stop_providers()
+        except Exception:
+            pass
+        try:
+            if self.candles is not None:
+                await self.candles.stop()
+                if self.candles.writer.pending:
+                    raise RuntimeError("finalized candle flush incomplete")
+        except Exception as exc:
+            logger.error(
+                "Candle aggregation failed to stop cleanly",
+                extra={"event": "candles.stop_failed", "error_type": type(exc).__name__},
+            )
+
+    async def start_providers(self) -> None:
         for provider in self._providers:
             await provider.start()
 
-    async def stop(self) -> None:
+    async def stop_providers(self) -> None:
+        failures: list[str] = []
         for provider in reversed(self._providers):
             try:
                 await provider.stop()
             except Exception as exc:
+                failures.append(type(exc).__name__)
                 logger.error(
                     "Market-data provider failed to stop cleanly",
                     extra={
@@ -52,15 +72,20 @@ class MarketDataService:
                         "error_type": type(exc).__name__,
                     },
                 )
-        # Stopped last: it then sees the providers' final interruption events.
+        if failures:
+            raise RuntimeError("market-data provider stop failed")
+
+    async def start_aggregation(self) -> None:
+        # Subscribe before providers publish, so no early trade is missed.
         if self.candles is not None:
-            try:
-                await self.candles.stop()
-            except Exception as exc:
-                logger.error(
-                    "Candle aggregation failed to stop cleanly",
-                    extra={"event": "candles.stop_failed", "error_type": type(exc).__name__},
-                )
+            await self.candles.start()
+
+    async def stop_aggregation(self) -> None:
+        # A runtime pause does not infer coverage during the period with no subscriber.
+        if self.candles is not None:
+            await self.candles.pause()
+            if self.candles.writer.pending:
+                raise RuntimeError("finalized candle flush incomplete")
 
     def statuses(self) -> tuple[ProviderStatus, ...]:
         return tuple(provider.status() for provider in self._providers)

@@ -65,6 +65,7 @@ class CandleAggregationService:
         self._dropped_seen = 0
         self._task: asyncio.Task[None] | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
+        self._paused_at: datetime | None = None
         # None until liveness tracking starts (``start`` or the first ``mark_alive``).
         self._alive: datetime | None = None
         self._pending_stall: tuple[datetime, datetime] | None = None
@@ -78,7 +79,14 @@ class CandleAggregationService:
 
     async def start(self) -> None:
         self.subscribe()
-        self.mark_alive()
+        self._dropped_seen = 0
+        now = self._clock()
+        if self._paused_at is not None:
+            self._handle(self.aggregator.on_observation_gap(self._paused_at, now))
+            self._paused_at = None
+            self._alive = now
+        else:
+            self.mark_alive()
         if self._heartbeat_task is None:
             self._heartbeat_task = asyncio.create_task(self._heartbeat(), name="candle-heartbeat")
         if self._task is None:
@@ -92,7 +100,20 @@ class CandleAggregationService:
         )
 
     async def stop(self) -> None:
-        """Process remaining input, decide due intervals and flush finalized candles."""
+        """Gracefully drain input, finalize only covered due intervals, and flush."""
+        await self._stop(finalize_due=True)
+
+    async def pause(self) -> None:
+        """Stop observation and mark a gap that is completed when aggregation resumes."""
+        await self._stop(finalize_due=False)
+
+    async def _stop(self, *, finalize_due: bool) -> None:
+        already_paused = (
+            self._task is None
+            and self._heartbeat_task is None
+            and self._subscription is None
+            and self._paused_at is not None
+        )
         for task in (self._task, self._heartbeat_task):
             if task is not None:
                 task.cancel()
@@ -105,8 +126,15 @@ class CandleAggregationService:
             self._check_alive()
             self.process_available()
             self._resolve_stall()
-            self._handle(self.aggregator.advance(self._clock()))
-            await self.writer.flush(self._clock(), force=True)
+            now = self._clock()
+            if finalize_due:
+                self._handle(self.aggregator.advance(now))
+                self._paused_at = None
+            elif not already_paused:
+                self._handle(self.aggregator.on_observation_gap(now, now))
+                self._paused_at = now
+                self._alive = now
+            await self.writer.flush(now, force=True)
         finally:
             if self._subscription is not None:
                 self._bus.unsubscribe(self._subscription)

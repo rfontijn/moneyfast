@@ -56,6 +56,9 @@ services:
       # Opt-in invalidation stream for the frontend (TASK-018); the token stays on the internal network.
       REALTIME_EVENTS_ENABLED: ${REALTIME_EVENTS_ENABLED:-false}
       REALTIME_EVENTS_TOKEN: ${REALTIME_EVENTS_TOKEN:-}
+      # Runtime administration is a server-to-server API and is disabled by default.
+      ADMIN_API_ENABLED: ${ADMIN_API_ENABLED:-false}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     depends_on:

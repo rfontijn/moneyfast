@@ -399,6 +399,8 @@ creates `instruments`, `instrument_provider_mappings` and `ohlcv_candles`.
 Revision `0002` creates `signals`. Revision `0003` creates `paper_accounts`,
 `paper_proposals` and `paper_positions`; revision `0004` adds explicit paper-position
 closing and activity watermarks.
+Revision `0005` adds process-local runtime-component desired states and their
+append-only change audit.
 
 ## Market domain
 
@@ -587,6 +589,43 @@ conservative stop value in equity, so realized losses are not double-counted. Th
 does not automatically execute stops or targets, read a clock, or verify caller-supplied
 price data. These are paper calculations, not proof of liquidity or an actual execution.
 See [docs/tasks/TASK-017D.md](docs/tasks/TASK-017D.md).
+
+### Runtime-bediening (TASK-022A)
+
+De backendbeheer-API is standaard uitgeschakeld. Zet `ADMIN_API_ENABLED=true`
+en configureer een afzonderlijk `ADMIN_API_TOKEN` (43-256 URL-veilige tekens).
+Het token wordt constant-time vergeleken, hoort alleen op vertrouwde servers en
+wordt niet naar de browser gestuurd. Compose geeft beide instellingen door aan
+de backend; er is geen Blazor-bedieningspagina in deze taak.
+
+`GET /api/v1/admin/runtime` geeft per onderdeel de env-grens (`allowed`), de
+opgeslagen runtimewens (`desired`) en de werkelijke processtatus (`actual`).
+`PUT /api/v1/admin/runtime/components/{component_id}` vereist `enabled`,
+`expected_version` en een audit-actor. Wijzigingen worden versiegecontroleerd en
+met een auditregel opgeslagen voordat de backend ze toepast. Een databasefout
+geeft 503; een apply-fout laat de gewenste stand staan en rapporteert `failed`
+met een vaste foutcode. Alle admin-responses zijn `Cache-Control: no-store`.
+
+Runtime-bediening kan alleen onderdelen inschakelen die door de bestaande
+`*_ENABLED`-omgevingsvlag zijn toegestaan. Afhankelijkheden cascaderen niet;
+een draaiende afhankelijkheid moet eerst handmatig worden uitgezet. Paper
+uitschakelen pauzeert alleen het aanmaken en goedkeuren van voorstellen; lezen
+en annuleren blijven beschikbaar. Lopende requests worden niet afgebroken.
+Gewenste standen worden in PostgreSQL bewaard; zonder database wordt geen
+bedienbaar onderdeel gestart en rapporteert de API dat de stand onbeschikbaar
+is. Deze runtime-status is proceslokaal: precies één backendproces/replica wordt
+ondersteund, niet meerdere replicas of workers.
+
+Nieuwe backendinstellingen:
+
+| Instelling | Default | Doel |
+| --- | --- | --- |
+| `ADMIN_API_ENABLED` | `false` | Registreert de beheer-API alleen bij expliciete opt-in |
+| `ADMIN_API_TOKEN` | leeg | Afzonderlijk geheim server-to-server bearer-token; vereist als de API aan staat |
+
+Zie [docs/tasks/TASK-022A.md](docs/tasks/TASK-022A.md) voor de component-ID's,
+afhankelijkheden, foutcodes en precieze API-contracten. TASK-022B voegt later
+de Blazor-bedieningspagina toe.
 
 ### Operator paper API (TASK-017C)
 

@@ -830,6 +830,23 @@ async def test_stop_closes_open_connection() -> None:
     await h.adapter.stop()  # idempotent
 
 
+async def test_adapter_restarts_with_one_subscription_and_no_leaked_task() -> None:
+    first, second = FakeConnection(), FakeConnection()
+    h = Harness(FakeTransport(first, second))
+
+    await connect_and_sync(h, first)
+    await h.adapter.stop()
+    assert first.closed
+    assert h.adapter._task is None
+
+    await connect_and_sync(h, second)
+    assert len(second.sent_actions("subscribe")) == 1
+    assert h.adapter.state is ConnectionState.CONNECTED
+    await h.adapter.stop()
+    assert second.closed
+    assert h.adapter._task is None
+
+
 async def test_stop_during_backoff_sleep() -> None:
     h = Harness(FakeTransport(TransportError("refused")), block_sleep=True)
 

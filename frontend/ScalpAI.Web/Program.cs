@@ -1,4 +1,10 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using System.Threading.RateLimiting;
 using Microsoft.Extensions.Options;
 using ScalpAI.Web.ApiClients;
 using ScalpAI.Web.Components;
@@ -11,6 +17,12 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddRazorPages(options =>
+{
+    options.Conventions.AuthorizeFolder("/Paper", "PaperOperator");
+    options.Conventions.AllowAnonymousToPage("/Paper/Login");
+    options.Conventions.ConfigureFilter(new AutoValidateAntiforgeryTokenAttribute());
+});
 
 builder.Services.AddOptions<BackendOptions>()
     .Bind(builder.Configuration.GetSection(BackendOptions.SectionName))
@@ -26,6 +38,43 @@ builder.Services.AddOptions<BackendEventsOptions>()
     .Validate(BackendEventsOptions.HasValidToken,
         "BackendEvents:Token must be a generated 43-256 character URL-safe token when BackendEvents:Enabled is true.")
     .ValidateOnStart();
+builder.Services.AddOptions<PaperTradingOptions>()
+    .Bind(builder.Configuration.GetSection(PaperTradingOptions.SectionName))
+    .Validate(options =>
+            PaperTradingOptions.HasValidConfiguration(options) &&
+            PaperTradingOptions.HasSafeBackendBaseUrl(
+                options, builder.Configuration.GetSection(BackendOptions.SectionName).Get<BackendOptions>()?.BaseUrl),
+        "PaperTrading requires an operator username, password hash, URL-safe backend token and safe HTTP(S) backend URL when enabled.")
+    .ValidateOnStart();
+
+builder.Services.AddOptions<ReverseProxyOptions>()
+    .Bind(builder.Configuration.GetSection(ReverseProxyOptions.SectionName))
+    .Validate(ReverseProxyOptions.HasValidTrustedProxies,
+        "ReverseProxy:TrustedProxies must be a comma-separated list of explicit IP addresses or CIDR networks.")
+    .ValidateOnStart();
+ReverseProxyOptions.TryParseTrustedProxies(
+    builder.Configuration.GetSection(ReverseProxyOptions.SectionName)[nameof(ReverseProxyOptions.TrustedProxies)],
+    out var trustedProxies,
+    out var trustedNetworks);
+var forwardedHeadersEnabled = trustedProxies.Count > 0 || trustedNetworks.Count > 0;
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    // Only the scheme is taken from the proxy; the connection address stays the identity
+    // used for login rate limiting.
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+    foreach (var proxy in trustedProxies)
+    {
+        options.KnownProxies.Add(proxy);
+    }
+
+    foreach (var network in trustedNetworks)
+    {
+        options.KnownIPNetworks.Add(network);
+    }
+});
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpClient<BackendApiClient>((services, client) =>
@@ -37,6 +86,71 @@ builder.Services.AddHttpClient<BackendApiClient>((services, client) =>
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
 });
 builder.Services.AddScoped<DashboardService>();
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "__Host-ScalpAI.PaperOperator";
+        options.Cookie.Path = "/";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
+        options.SlidingExpiration = false;
+        options.LoginPath = "/paper/login";
+        options.Events = new CookieAuthenticationEvents
+        {
+            OnRedirectToLogin = context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return Task.CompletedTask;
+            },
+            OnRedirectToAccessDenied = context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return Task.CompletedTask;
+            },
+        };
+    });
+builder.Services.AddAuthorization(options =>
+    options.AddPolicy("PaperOperator", policy =>
+        policy.RequireAuthenticatedUser().RequireClaim("paper_operator", "true")));
+builder.Services.AddSingleton<IPasswordHasher<string>, PasswordHasher<string>>();
+builder.Services.AddAntiforgery(options =>
+{
+    options.Cookie.Name = "__Host-ScalpAI.Antiforgery";
+    options.Cookie.Path = "/";
+    options.Cookie.HttpOnly = true;
+    // Antiforgery is shared with Blazor pages that may be served over plain HTTP; /paper is
+    // HTTPS-only (rejected below otherwise), so paper forms always receive a Secure cookie.
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+});
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("PaperLogin", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true,
+            }));
+});
+
+if (builder.Configuration.GetValue<bool>("PaperTrading:Enabled"))
+{
+    builder.Services.AddHttpClient<PaperTradingApiClient>((services, client) =>
+    {
+        var backend = services.GetRequiredService<IOptions<BackendOptions>>().Value;
+        var baseUrl = backend.BaseUrl!.ToString();
+        client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+        client.Timeout = TimeSpan.FromSeconds(backend.TimeoutSeconds);
+    }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+}
 
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<RealtimeUpdateService>();
@@ -53,20 +167,68 @@ builder.Services.AddHealthChecks().AddCheck<BackendReadinessHealthCheck>("backen
 
 var app = builder.Build();
 
+if (forwardedHeadersEnabled)
+{
+    // Must run before HSTS, HTTPS redirection and the /paper HTTPS gate.
+    app.Use(async (context, next) =>
+    {
+        // Without a peer address the proxy allow-list cannot be checked, so the header is not trusted.
+        if (context.Connection.RemoteIpAddress is null)
+        {
+            context.Request.Headers.Remove("X-Forwarded-Proto");
+        }
+
+        await next();
+    });
+    app.UseForwardedHeaders();
+}
+
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.Headers["Cache-Control"] = "no-store";
+    }
+
+    await next();
+});
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
+app.Use(async (context, next) =>
+{
+    if (app.Configuration.GetValue<bool>("PaperTrading:Enabled") &&
+        context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase) &&
+        !context.Request.IsHttps)
+    {
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
 
+    await next();
+});
+
+app.UseRouting();
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/health/ready");
 app.MapRealtimeEndpoints();
+if (app.Configuration.GetValue<bool>("PaperTrading:Enabled"))
+{
+    app.MapRazorPages();
+}
 app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

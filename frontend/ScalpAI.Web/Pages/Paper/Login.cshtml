@@ -1,0 +1,26 @@
+@page "/paper/login"
+@model ScalpAI.Web.Pages.Paper.LoginModel
+@{
+    ViewData["Title"] = "Paper operator login";
+}
+
+<main>
+    <h1>Paper operator login</h1>
+    <p>Operator access is for explicitly approved paper-trading actions only.</p>
+    @if (Model.ErrorMessage is not null)
+    {
+        <p role="alert">@Model.ErrorMessage</p>
+    }
+    <form method="post">
+        @Html.AntiForgeryToken()
+        <div>
+            <label for="username">Username</label>
+            <input id="username" name="Username" autocomplete="username" required />
+        </div>
+        <div>
+            <label for="password">Password</label>
+            <input id="password" name="Password" type="password" autocomplete="current-password" required />
+        </div>
+        <button type="submit">Sign in</button>
+    </form>
+</main>

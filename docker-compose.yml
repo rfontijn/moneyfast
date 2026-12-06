@@ -31,7 +31,7 @@ services:
       DATABASE_NAME: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
       DATABASE_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      # Public market data only: no exchange credentials are used or accepted.
+      # Market-data transport remains public; paper fee lookup uses separate, read-only credentials below.
       BITVAVO_ENABLED: ${BITVAVO_ENABLED:-false}
       BITVAVO_MARKETS: ${BITVAVO_MARKETS:-}
       BITVAVO_CHANNELS: ${BITVAVO_CHANNELS:-ticker,trades,order_book}
@@ -44,6 +44,15 @@ services:
       MARKET_SCANNER_TARGETS: ${MARKET_SCANNER_TARGETS:-[]}
       MARKET_SCANNER_TIMEFRAMES: ${MARKET_SCANNER_TIMEFRAMES:-1m}
       SIGNAL_PERSISTENCE_ENABLED: ${SIGNAL_PERSISTENCE_ENABLED:-false}
+      # Explicit paper-only API opt-in; its token is server-to-server only.
+      PAPER_TRADING_API_ENABLED: ${PAPER_TRADING_API_ENABLED:-false}
+      PAPER_TRADING_OPERATOR_TOKEN: ${PAPER_TRADING_OPERATOR_TOKEN:-}
+      PAPER_TRADING_PROVIDER: ${PAPER_TRADING_PROVIDER:-}
+      PAPER_TRADING_RISK_LIMITS: ${PAPER_TRADING_RISK_LIMITS:-}
+      PAPER_TRADING_POLICY: ${PAPER_TRADING_POLICY:-}
+      PAPER_TRADING_TIMEOUT_SECONDS: ${PAPER_TRADING_TIMEOUT_SECONDS:-}
+      PAPER_BITVAVO_API_KEY: ${PAPER_BITVAVO_API_KEY:-}
+      PAPER_BITVAVO_API_SECRET: ${PAPER_BITVAVO_API_SECRET:-}
       # Opt-in invalidation stream for the frontend (TASK-018); the token stays on the internal network.
       REALTIME_EVENTS_ENABLED: ${REALTIME_EVENTS_ENABLED:-false}
       REALTIME_EVENTS_TOKEN: ${REALTIME_EVENTS_TOKEN:-}
@@ -70,6 +79,13 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
       Backend__BaseUrl: http://backend:8000/
+      # The browser-facing paper UI stays disabled unless separately configured.
+      PaperTrading__Enabled: ${PAPER_TRADING_UI_ENABLED:-false}
+      PaperTrading__OperatorUsername: ${PAPER_TRADING_OPERATOR_USERNAME:-}
+      PaperTrading__OperatorPasswordHash: ${PAPER_TRADING_OPERATOR_PASSWORD_HASH:-}
+      PaperTrading__BackendOperatorToken: ${PAPER_TRADING_OPERATOR_TOKEN:-}
+      # Empty: X-Forwarded-Proto is ignored. Set only to the TLS-terminating proxy's IP/CIDR.
+      ReverseProxy__TrustedProxies: ${FRONTEND_TRUSTED_PROXIES:-}
       # Both sides of the realtime opt-in share one switch and the same server-to-server token.
       BackendEvents__Enabled: ${REALTIME_EVENTS_ENABLED:-false}
       BackendEvents__Token: ${REALTIME_EVENTS_TOKEN:-}

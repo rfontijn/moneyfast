@@ -1,0 +1,69 @@
+@page "/paper/proposals/{id:guid}/confirm"
+@model ScalpAI.Web.Pages.Paper.ConfirmModel
+@using System.Globalization
+@using ScalpAI.Web.Models
+@{
+    ViewData["Title"] = "Confirm paper trade";
+    var proposal = Model.Proposal;
+}
+
+<main>
+    <h1>Confirm paper trade</h1>
+    <p>Review the exact backend-determined proposal below. Approval is an explicit paper-only action.</p>
+    @if (Model.Message is not null)
+    {
+        <p role="status">@Model.Message</p>
+    }
+    @if (proposal is not null)
+    {
+        <dl>
+            <dt>Proposal ID</dt><dd><code>@proposal.ProposalId</code></dd>
+            <dt>Status</dt><dd>@proposal.Status</dd>
+            <dt>Instrument</dt><dd>@proposal.InstrumentId</dd>
+            <dt>Source</dt><dd>@proposal.Source</dd>
+            <dt>Quote currency</dt><dd>@proposal.QuoteAsset</dd>
+            <dt>Quantity</dt><dd>@proposal.Quantity</dd>
+            <dt>Entry reference</dt><dd>@proposal.ReferenceEntryPrice</dd>
+            <dt>Estimated entry fill</dt><dd>@proposal.EstimatedEntryFill</dd>
+            <dt>Estimated stop fill</dt><dd>@proposal.EstimatedStopFill</dd>
+            <dt>Estimated target fill</dt><dd>@proposal.EstimatedTargetFill</dd>
+            <dt>Stop-loss</dt><dd>@proposal.StopLoss</dd>
+            <dt>Take-profit</dt><dd>@proposal.TakeProfit</dd>
+            <dt>Created at (UTC)</dt><dd>@Utc(proposal.CreatedAt)</dd>
+            <dt>Quote observed at (UTC)</dt><dd>@Utc(proposal.QuoteObservedAt)</dd>
+        </dl>
+
+        @if (proposal.Reasons.Count > 0)
+        {
+            <h2>Backend reasons</h2>
+            <ul>
+                @foreach (var reason in proposal.Reasons)
+                {
+                    <li>@reason</li>
+                }
+            </ul>
+        }
+
+        @if (Model.CanApprove && proposal.Status == PaperProposalStatuses.Pending)
+        {
+            <form method="post" asp-page-handler="Approve">
+                @Html.AntiForgeryToken()
+                <button type="submit">Approve paper trade</button>
+            </form>
+        }
+        else if (proposal.Status != PaperProposalStatuses.Pending)
+        {
+            <p>No action is available because this proposal is terminal.</p>
+        }
+    }
+    <p><a href="/paper/proposals/@Model.Id">Return to proposal details</a></p>
+    <form method="post" action="/paper/logout">
+        @Html.AntiForgeryToken()
+        <button type="submit">Sign out</button>
+    </form>
+</main>
+
+@functions {
+    private static string Utc(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff 'UTC'", CultureInfo.InvariantCulture);
+}

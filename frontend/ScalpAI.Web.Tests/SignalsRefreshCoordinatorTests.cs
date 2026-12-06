@@ -12,6 +12,38 @@ public sealed class SignalsRefreshCoordinatorTests
     private static readonly DateTimeOffset Now = new(2026, 1, 5, 10, 2, 0, TimeSpan.Zero);
 
     [Fact]
+    public async Task InvalidationImmediatelyMarksTheSnapshotAsLastKnownUntilAFreshFetchCompletes()
+    {
+        var status = new FakeStreamStatus(BackendEventStreamState.Connected);
+        var fetcher = new ControlledFetcher();
+        await using var coordinator = Create(fetcher, status);
+
+        coordinator.RequestRefresh();
+        var initial = await fetcher.NextCallAsync();
+        initial.Complete(Success("initial"));
+        await WaitUntilAsync(() => coordinator.State is { IsLoading: false, IsCurrent: true });
+
+        coordinator.Handle(Update(SignalStreamUpdates.SignalsChanged));
+
+        Assert.False(coordinator.State.IsCurrent);
+        Assert.Equal("initial", coordinator.State.Snapshot!.StrategyVersion);
+        var refresh = await fetcher.NextCallAsync();
+        Assert.False(coordinator.State.IsCurrent);
+
+        coordinator.Handle(Update(SignalStreamUpdates.SignalsChanged));
+        refresh.Complete(Success("invalidated"));
+        var followUp = await fetcher.NextCallAsync();
+
+        Assert.False(coordinator.State.IsCurrent);
+        Assert.Equal("invalidated", coordinator.State.Snapshot!.StrategyVersion);
+
+        followUp.Complete(Success("current"));
+        await WaitUntilAsync(() => coordinator.State is { IsLoading: false, Snapshot.StrategyVersion: "current" });
+
+        Assert.True(coordinator.State.IsCurrent);
+    }
+
+    [Fact]
     public async Task OverlappingInvalidationsCoalesceIntoOneFollowUpFetch()
     {
         var status = new FakeStreamStatus(BackendEventStreamState.Connected);

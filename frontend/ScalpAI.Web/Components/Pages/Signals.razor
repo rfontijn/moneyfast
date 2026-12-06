@@ -2,7 +2,10 @@
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @implements IAsyncDisposable
 @using System.Globalization
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Extensions.Options
 @using ScalpAI.Web.ApiClients
+@using ScalpAI.Web.Configuration
 @using ScalpAI.Web.Models
 @using ScalpAI.Web.Realtime
 @using ScalpAI.Web.Services
@@ -10,6 +13,7 @@
 @inject IRealtimeUpdateSubscriber RealtimeSubscriber
 @inject IBackendEventStreamStatus StreamStatus
 @inject TimeProvider TimeProvider
+@inject IOptions<PaperTradingOptions> PaperTradingOptions
 
 <PageTitle>ScalpAI - Signals</PageTitle>
 
@@ -22,6 +26,10 @@
 
 <section class="toolbar" aria-live="polite">
     <span class="live live-@StreamCss(View.StreamState)">@StreamText(View.StreamState)</span>
+    @if (PaperTradingOptions.Value.Enabled)
+    {
+        <a class="action" href="/paper/login">Paper operator login</a>
+    }
     <button class="action" type="button" @onclick="Refresh" disabled="@View.IsLoading">
         @(View.IsLoading ? "Refreshing..." : "Refresh")
     </button>
@@ -50,7 +58,7 @@ else
     else if (!View.IsCurrent)
     {
         <p class="notice notice-stale" role="status">
-            Live updates were lost. The snapshot below is the last known state, not current. Use Refresh to verify.
+            The snapshot below is the last known state, not verified current. Use Refresh to verify.
         </p>
     }
     else if (View.StreamState != BackendEventStreamState.Connected)
@@ -114,6 +122,15 @@ else
                             </table>
                         }
                         <p class="explanation">@signal.Explanation</p>
+                        @if (PaperTradingOptions.Value.Enabled &&
+                             View.IsCurrent &&
+                             item.Status == LatestSignalStatuses.Signal &&
+                             signal.Direction == SignalDto.Long &&
+                             signal.CandleOpenTime.Offset == TimeSpan.Zero &&
+                             signal.CandleOpenTime.UtcDateTime.Ticks % 10 == 0)
+                        {
+                            <p><a href="@PrepareHref(signal)">Prepare paper proposal</a></p>
+                        }
                     }
                     else if (item.Evaluation is { } evaluation)
                     {
@@ -193,6 +210,20 @@ else
 
     private static string FormatTimestamp(DateTimeOffset? value) =>
         value?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? "-";
+
+    private static string PrepareHref(SignalDto signal)
+    {
+        var key = PaperSignalKey.FromSignal(signal);
+        return QueryHelpers.AddQueryString("/paper/prepare", new Dictionary<string, string?>
+        {
+            ["instrument_id"] = key.InstrumentId.ToString("D"),
+            ["source"] = key.Source,
+            ["timeframe"] = key.Timeframe,
+            ["candle_open_time"] = key.CandleOpenTime,
+            ["strategy_id"] = key.StrategyId,
+            ["strategy_version"] = key.StrategyVersion,
+        });
+    }
 
     public async ValueTask DisposeAsync()
     {

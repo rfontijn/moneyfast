@@ -182,6 +182,11 @@ calculations. Its main folders:
 | `BackendEvents__Token` | none | Server-to-server stream token; required when enabled, environment or user secrets only |
 | `BackendEvents__ReceiveTimeoutSeconds` | `45` | Reconnect after this long without a valid message (20-45 s) |
 | `BackendEvents__MaxReconnectDelaySeconds` | `30` | Upper bound of the reconnect backoff (1-60 s) |
+| `PaperTrading__Enabled` | `false` | Maps authenticated server-rendered paper operator pages and the signal preparation link |
+| `PaperTrading__OperatorUsername` | none | Separately configured local paper operator identity |
+| `PaperTrading__OperatorPasswordHash` | none | ASP.NET Core `PasswordHasher` hash only; never configure or store a plaintext password |
+| `PaperTrading__BackendOperatorToken` | none | Server-to-server TASK-017C bearer token; required when enabled, never sent to the browser |
+| `ReverseProxy__TrustedProxies` | empty | Comma-separated IPs/CIDRs of TLS-terminating proxies whose `X-Forwarded-Proto` is trusted; empty ignores forwarded headers |
 
 The backend URL is never sent to the browser; all backend calls run on the
 Blazor server. The dashboard shows:
@@ -211,7 +216,8 @@ and the stream status updates below, never signal snapshots or details.
 ### Signals dashboard and backend events (TASK-018)
 
 `/signals` (linked in the navigation) is a read-only view of
-`GET /api/v1/signals/latest`. It has no trade or paper-approval actions. Per
+`GET /api/v1/signals/latest`. It places no trades and does not approve proposals;
+the optional TASK-019 flow is a separate server-rendered page. Per
 target it shows the instrument ID, source, timeframe and status (`signal`,
 `no_signal`, `not_current`) with the backend reasons. For a signal it also shows
 direction, UTC signal time, strategy and version, reference entry, stop-loss,
@@ -230,6 +236,63 @@ take-profit, technical score, supporting indicators and the explanation.
   hidden behind "no signal".
 - **Refresh** loads and verifies a new snapshot. If live updates are
   unavailable, the page says so separately.
+
+### Explicit paper-trade approval (TASK-019)
+
+The paper operator flow is a separate, server-rendered Razor Pages experience;
+`/signals` remains an Interactive Server, read-only dashboard. With
+`PaperTrading__Enabled=false` (the default), `/signals` has no paper action,
+the `/paper` pages are not mapped, and no paper API client is registered or
+called. When enabled, login and each paper read or mutation require the
+`PaperOperator` cookie policy. Login, logout, proposal creation, approval and
+cancellation use antiforgery-protected POST forms. The operator cookie is
+HttpOnly, Secure, SameSite=Lax, nonpersistent, expires absolutely after 30
+minutes and is not renewed by activity.
+
+Configure the .NET identity with a distinct username and an ASP.NET Core
+`PasswordHasher` password hash, never a plaintext password. The separate
+`PaperTrading__BackendOperatorToken` must match the backend's
+`PAPER_TRADING_OPERATOR_TOKEN`; it is attached only by the typed paper API
+client to the configured backend. It is not present in the generic backend
+client, browser HTML, URLs, cookies, SignalR updates or error messages.
+`docker-compose.yml` maps the backend's paper settings and the UI settings from
+`.env`, both disabled by default; enabling the UI alone does not enable or
+provision the Python API. The Compose backend connection is internal. Browser
+operator access requires HTTPS, and Python traffic requires TLS unless it stays
+inside an isolated trusted network. The local Compose HTTP endpoint is not a
+secure operator-login endpoint; enabled `/paper` requests are rejected if HTTPS
+redirection cannot upgrade them.
+
+When TLS terminates at a reverse proxy that forwards plain HTTP to the frontend,
+set `ReverseProxy__TrustedProxies` (Compose: `FRONTEND_TRUSTED_PROXIES`) to that
+proxy's IP address or CIDR network as seen by the frontend. For a host proxy
+reaching the published Compose port, that is typically the Docker bridge gateway.
+Only `X-Forwarded-Proto` from those peers is applied, before HSTS, HTTPS
+redirection and the `/paper` HTTPS check; other peers' headers are ignored.
+`X-Forwarded-For` is not used, so login rate limiting keeps using the
+connection address (the proxy). Invalid entries, hostnames, unspecified
+addresses and `/0` networks stop the frontend at startup. Only the last
+`X-Forwarded-Proto` value (the one the trusted proxy adds) is used.
+
+On `/signals`, only a current LONG item in a verified current snapshot has a
+**Prepare paper proposal** link. The server checks its exact
+`instrument_id`, `source`, `timeframe`, UTC `candle_open_time`, `strategy_id`
+and `strategy_version` against a fresh `/api/v1/signals/latest` response before
+creation, and repeats that check immediately before the create POST. Python
+still requires the exact signal to have been persisted; a scanner signal that
+has not yet been saved cannot create a proposal. No latest-signal fallback is
+used. The paper account must be provisioned outside this UI.
+
+The create request supplies only a stable proposal UUID and that six-field
+signal key. Python remains authoritative for eligibility, risk, terms, status
+and simulated fills. Proposal details preserve backend decimal strings and
+label estimates as estimates; only a pending proposal offers a separate
+confirmation step and an explicit **Approve paper trade** POST. Cancellation
+is a separate explicit POST. Reads, refreshes, reconnects and browser
+navigation never mutate a proposal. Uncertain mutations are reconciled by
+reading the same proposal ID; only an explicit user retry can repeat the same
+intent. No live order, autonomous execution, position closing, account
+management or account dashboard is provided.
 
 Realtime path (Python → .NET → browser):
 
@@ -549,10 +612,10 @@ Configure these explicitly in the backend process environment:
   with **read-only** permission only, without trading or withdrawal permissions.
   Never reuse the operator token as an exchange credential.
 
-See [.env.example](.env.example) for non-secret examples. The base Compose file does
-not automatically forward these new settings: configure the backend deployment
-environment explicitly. Merely adding values to a Compose interpolation file does
-not enable this API. Missing required configuration fails startup safely when enabled.
+See [.env.example](.env.example) for non-secret examples. Compose forwards the
+backend paper settings and the separate .NET UI configuration, but both the
+Python API and browser UI remain disabled by default. When either is enabled,
+all required values must be supplied; missing settings fail startup safely.
 
 First provision an account through the internal administration service and persist
 signals through the existing signal recorder. There is no HTTP account-opening route.

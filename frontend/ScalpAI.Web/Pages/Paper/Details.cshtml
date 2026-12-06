@@ -1,0 +1,85 @@
+@page "/paper/proposals/{id:guid}"
+@model ScalpAI.Web.Pages.Paper.DetailsModel
+@using System.Globalization
+@using ScalpAI.Web.Models
+@{
+    ViewData["Title"] = "Paper proposal";
+    var proposal = Model.Proposal;
+}
+
+<main>
+    <h1>Paper proposal</h1>
+    @if (Model.Message is not null)
+    {
+        <p role="status">@Model.Message</p>
+    }
+    @if (proposal is not null)
+    {
+        <dl>
+            <dt>Proposal ID</dt><dd><code>@proposal.ProposalId</code></dd>
+            <dt>Status</dt><dd>@proposal.Status</dd>
+            <dt>Instrument</dt><dd>@proposal.InstrumentId</dd>
+            <dt>Source</dt><dd>@proposal.Source</dd>
+            <dt>Quote currency</dt><dd>@proposal.QuoteAsset</dd>
+            <dt>Quantity</dt><dd>@proposal.Quantity</dd>
+            <dt>Entry reference (not an execution price)</dt><dd>@proposal.ReferenceEntryPrice</dd>
+            <dt>Estimated entry fill</dt><dd>@proposal.EstimatedEntryFill</dd>
+            <dt>Estimated stop fill</dt><dd>@proposal.EstimatedStopFill</dd>
+            <dt>Estimated target fill</dt><dd>@proposal.EstimatedTargetFill</dd>
+            <dt>Stop-loss</dt><dd>@proposal.StopLoss</dd>
+            <dt>Take-profit</dt><dd>@proposal.TakeProfit</dd>
+            <dt>Created at (UTC)</dt><dd>@Utc(proposal.CreatedAt)</dd>
+            <dt>Updated at (UTC)</dt><dd>@Utc(proposal.UpdatedAt)</dd>
+            <dt>Quote observed at (UTC)</dt><dd>@Utc(proposal.QuoteObservedAt)</dd>
+        </dl>
+
+        @if (proposal.Reasons.Count > 0)
+        {
+            <h2>Backend reasons</h2>
+            <ul>
+                @foreach (var reason in proposal.Reasons)
+                {
+                    <li>@reason</li>
+                }
+            </ul>
+        }
+
+        @if (proposal.Status == PaperProposalStatuses.Filled && proposal.Fill is { } fill)
+        {
+            <section aria-labelledby="fill-heading">
+                <h2 id="fill-heading">Simulated paper fill</h2>
+                <p>This is the simulated fill reported by the backend, not a real exchange execution.</p>
+                <dl>
+                    <dt>Mode</dt><dd>Paper simulation (@fill.Mode)</dd>
+                    <dt>Side</dt><dd>@fill.Side</dd>
+                    <dt>Filled at (UTC)</dt><dd>@Utc(fill.FilledAt)</dd>
+                    <dt>Quantity</dt><dd>@fill.Quantity</dd>
+                    <dt>Price</dt><dd>@fill.Price</dd>
+                    <dt>Fee rate</dt><dd>@fill.FeeRate</dd>
+                    <dt>Notional</dt><dd>@fill.Notional</dd>
+                    <dt>Fee</dt><dd>@fill.Fee</dd>
+                    <dt>Total costs</dt><dd>@fill.TotalCost</dd>
+                </dl>
+            </section>
+        }
+
+        @if (proposal.Status == PaperProposalStatuses.Pending)
+        {
+            <p><a href="/paper/proposals/@proposal.ProposalId/confirm">Review and confirm approval</a></p>
+            <form method="post" asp-page-handler="Cancel">
+                @Html.AntiForgeryToken()
+                <button type="submit">Cancel paper proposal</button>
+            </form>
+        }
+    }
+    <p><a href="/signals">Return to Signals</a></p>
+    <form method="post" action="/paper/logout">
+        @Html.AntiForgeryToken()
+        <button type="submit">Sign out</button>
+    </form>
+</main>
+
+@functions {
+    private static string Utc(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff 'UTC'", CultureInfo.InvariantCulture);
+}

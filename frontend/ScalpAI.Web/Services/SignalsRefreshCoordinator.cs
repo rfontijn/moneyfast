@@ -8,7 +8,7 @@ namespace ScalpAI.Web.Services;
 /// <param name="Snapshot">The last successfully loaded snapshot, kept visible after later failures.</param>
 /// <param name="VerifiedAt">When <paramref name="Snapshot"/> was loaded.</param>
 /// <param name="IsCurrent">
-/// False when a later refresh failed or the live stream was lost after it loaded: the snapshot is then
+/// False when invalidated, a later refresh failed or the live stream was lost after it loaded: the snapshot is then
 /// only the last known state and must not be presented as current.
 /// </param>
 /// <param name="LastError">The error of the most recent refresh, or null if it succeeded.</param>
@@ -78,7 +78,7 @@ public sealed class SignalsRefreshCoordinator : IAsyncDisposable
         switch (update.Type)
         {
             case SignalStreamUpdates.SignalsChanged:
-                RequestRefresh();
+                RequestRefresh(isRetry: false, invalidate: true);
                 break;
             case SignalStreamUpdates.StreamConnected:
                 UpdateState(state => state with { StreamState = _streamStatus.State });
@@ -96,13 +96,19 @@ public sealed class SignalsRefreshCoordinator : IAsyncDisposable
         }
     }
 
-    private void RequestRefresh(bool isRetry)
+    private void RequestRefresh(bool isRetry, bool invalidate = false)
     {
         lock (_gate)
         {
             if (_disposal.IsCancellationRequested)
             {
                 return;
+            }
+
+            if (invalidate)
+            {
+                _streamEpoch++;
+                _state = _state with { IsCurrent = false };
             }
 
             if (!isRetry)
@@ -114,12 +120,18 @@ public sealed class SignalsRefreshCoordinator : IAsyncDisposable
             if (_running)
             {
                 _pending = true;
-                return;
             }
+            else
+            {
+                _running = true;
+                _pending = false;
+                _loop = Task.Run(RunLoopAsync);
+            }
+        }
 
-            _running = true;
-            _pending = false;
-            _loop = Task.Run(RunLoopAsync);
+        if (invalidate)
+        {
+            _ = NotifySafelyAsync();
         }
     }
 
@@ -188,7 +200,7 @@ public sealed class SignalsRefreshCoordinator : IAsyncDisposable
             if (result.Value is { } snapshot)
             {
                 _retryAttempt = 0;
-                // A fetch that started before the stream was lost cannot vouch for the current state.
+                // A fetch started before an invalidation or stream loss cannot verify the current state.
                 var current = epoch == _streamEpoch;
                 _state = new(snapshot, _timeProvider.GetUtcNow(), current, null, false, streamState);
                 scheduleRetry = false;

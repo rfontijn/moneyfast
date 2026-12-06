@@ -1,0 +1,47 @@
+@page "/paper/prepare"
+@model ScalpAI.Web.Pages.Paper.PrepareModel
+@{
+    ViewData["Title"] = "Prepare paper proposal";
+}
+
+<main>
+    <h1>Prepare paper proposal</h1>
+    <p>The backend will determine eligibility and all financial terms. This step does not approve or fill a trade.</p>
+    @if (Model.Message is not null)
+    {
+        <p role="status">@Model.Message</p>
+    }
+    @if (Model.RejectionReasons.Count > 0)
+    {
+        <h2>Backend reasons</h2>
+        <ul>
+            @foreach (var reason in Model.RejectionReasons)
+            {
+                <li>@reason</li>
+            }
+        </ul>
+    }
+    @if (Model.CanSubmit && Model.ProposalId is { } proposalId)
+    {
+        <dl>
+            <dt>Instrument</dt><dd>@Model.InstrumentId</dd>
+            <dt>Source</dt><dd>@Model.Source</dd>
+            <dt>Timeframe</dt><dd>@Model.Timeframe</dd>
+            <dt>Candle open (UTC)</dt><dd>@Model.CandleOpenTime</dd>
+            <dt>Strategy</dt><dd>@Model.StrategyId @Model.StrategyVersion</dd>
+            <dt>Proposal intent</dt><dd><code>@proposalId</code></dd>
+        </dl>
+        <form method="post">
+            @Html.AntiForgeryToken()
+            <input type="hidden" name="proposal_id" value="@proposalId" />
+            <input type="hidden" name="instrument_id" value="@Model.InstrumentId" />
+            <input type="hidden" name="source" value="@Model.Source" />
+            <input type="hidden" name="timeframe" value="@Model.Timeframe" />
+            <input type="hidden" name="candle_open_time" value="@Model.CandleOpenTime" />
+            <input type="hidden" name="strategy_id" value="@Model.StrategyId" />
+            <input type="hidden" name="strategy_version" value="@Model.StrategyVersion" />
+            <button type="submit">Create paper proposal</button>
+        </form>
+    }
+    <p><a href="/signals">Return to Signals</a></p>
+</main>

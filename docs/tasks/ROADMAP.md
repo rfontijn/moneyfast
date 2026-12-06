@@ -28,6 +28,6 @@
 | TASK-017D | Paper-posities sluiten en PnL | 017B | Afgerond en gecommit |
 | TASK-018 | Frontend: signaaldashboard met realtime updates via SignalR, via .NET | 013 | Afgerond en gecommit |
 | TASK-019 | Frontend: goedkeuringsflow voor paper trades | 017, 018 | Afgerond en gecommit |
-| TASK-020 | Backtesting-engine: chronologisch, geen look-ahead, met fees en slippage | 012, 015 | Gepland |
+| TASK-020 | Backtesting-engine: chronologisch, geen look-ahead, met fees en slippage | 012, 015 | Afgerond en gecommit |
 | TASK-021 | Rapportage van strategieprestaties | 020 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

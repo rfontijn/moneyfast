@@ -1168,6 +1168,18 @@ executed. See [docs/tasks/TASK-012.md](docs/tasks/TASK-012.md),
 [docs/tasks/TASK-013.md](docs/tasks/TASK-013.md) and
 [docs/tasks/TASK-014.md](docs/tasks/TASK-014.md).
 
+## Backtesting
+
+`backend/app/backtesting/` provides `run_backtest`, a pure, deterministic offline
+backtest for one instrument, source and timeframe with at most one LONG spot position.
+It recomputes signals from supplied historical candles with the existing indicator
+engine, strategy (default `ema_trend_rsi`) and signal engine, and simulates entries at
+the next open, stop/target and strategy exits with explicit static assumptions for
+fees, spread, slippage, price and quantity steps and minimums. There is no API,
+database, clock or network; fills are simulations, never orders or paper-account
+mutations. The results carry no performance report (TASK-021) and no claim of future
+profitability. See [docs/tasks/TASK-020.md](docs/tasks/TASK-020.md).
+
 ## Checks
 
 From the repository root:

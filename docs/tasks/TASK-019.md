@@ -1,8 +1,6 @@
 # TASK-019 - Authenticated paper-trade approval flow in .NET
 
-Status: In Progress. Implementation, review, diff approval, verification and commit
-are separate phases.
-
+Status: Afgerond en gecommit.
 ## Goal and boundaries
 
 Add a local operator interface to the existing .NET frontend. An operator starts

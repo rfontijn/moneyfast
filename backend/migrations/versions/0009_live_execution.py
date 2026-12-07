@@ -24,7 +24,10 @@ _STATUSES = (
 
 
 def _order_status_constraint() -> str:
-    """The name of the live order status check, which depends on the naming convention."""
+    """The stored name of the live order status check, which depends on the naming convention.
+
+    Callers pass it through ``op.f`` so the convention is not applied a second time.
+    """
     for constraint in sa.inspect(op.get_bind()).get_check_constraints("live_orders"):
         if "'prepared'" in str(constraint["sqltext"]) and constraint["name"]:
             return str(constraint["name"])
@@ -51,7 +54,7 @@ def upgrade() -> None:
         "AND risk_evaluated_at <= approved_at AND expires_at < protection_deadline",
     )
 
-    op.drop_constraint(_order_status_constraint(), "live_orders", type_="check")
+    op.drop_constraint(op.f(_order_status_constraint()), "live_orders", type_="check")
     op.create_check_constraint("status", "live_orders", f"status IN ({_STATUSES}, 'rejected')")
     op.add_column("live_orders", sa.Column("risk_hash", sa.String(64)))
     op.create_check_constraint("risk_hash", "live_orders", "risk_hash IS NULL OR role = 'entry'")
@@ -68,13 +71,15 @@ def downgrade() -> None:
     if op.get_bind().scalar(sa.text("SELECT count(*) FROM live_orders WHERE status = 'rejected'")):
         raise RuntimeError("rejected live orders cannot be represented before 0009")
     op.drop_index("uq_live_orders_one_protective_stop", table_name="live_orders")
-    op.drop_constraint(_named("live_orders", "risk_hash"), "live_orders", type_="check")
+    op.drop_constraint(op.f(_named("live_orders", "risk_hash")), "live_orders", type_="check")
     op.drop_column("live_orders", "risk_hash")
-    op.drop_constraint(_order_status_constraint(), "live_orders", type_="check")
+    op.drop_constraint(op.f(_order_status_constraint()), "live_orders", type_="check")
     op.create_check_constraint("status", "live_orders", f"status IN ({_STATUSES})")
 
-    op.drop_constraint(_named("live_approvals", "protection"), "live_approvals", type_="check")
-    op.drop_constraint(_named("live_approvals", "operator"), "live_approvals", type_="check")
+    op.drop_constraint(
+        op.f(_named("live_approvals", "protection")), "live_approvals", type_="check"
+    )
+    op.drop_constraint(op.f(_named("live_approvals", "operator")), "live_approvals", type_="check")
     for column in (
         "protection_deadline",
         "max_protect_base",

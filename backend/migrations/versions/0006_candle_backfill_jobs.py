@@ -48,7 +48,9 @@ def upgrade() -> None:
             "AND rejected_count >= 0 AND out_of_window_count >= 0",
             name=op.f("ck_candle_backfill_jobs_non_negative_counts"),
         ),
-        sa.CheckConstraint("range_end > range_start", name=op.f("ck_candle_backfill_jobs_valid_range")),
+        sa.CheckConstraint(
+            "range_end > range_start", name=op.f("ck_candle_backfill_jobs_valid_range")
+        ),
         sa.CheckConstraint(
             "cursor >= range_start AND cursor <= range_end",
             name=op.f("ck_candle_backfill_jobs_valid_cursor"),

@@ -85,11 +85,7 @@ class BitvavoHistoricalCandleProvider:
             mapping = await self._mappings.get_mapping(instrument_id, SOURCE)
         except SQLAlchemyError:
             raise BackfillStoreUnavailable from None
-        if (
-            mapping is None
-            or mapping.instrument_id != instrument_id
-            or mapping.source != SOURCE
-        ):
+        if mapping is None or mapping.instrument_id != instrument_id or mapping.source != SOURCE:
             raise BackfillProviderError("invalid_response")
         request_id = next(self._request_ids)
         request = {
@@ -114,10 +110,10 @@ class BitvavoHistoricalCandleProvider:
         try:
             async with asyncio.timeout(self._response_timeout):
                 await connection.send(json.dumps(request))
-                raw = await self._await_response(connection, request_id, mapping.external_id, timeframe)
-            return HistoricalCandlePage(
-                tuple(sorted(_parse_response(raw), key=_sort_key))
-            )
+                raw = await self._await_response(
+                    connection, request_id, mapping.external_id, timeframe
+                )
+            return HistoricalCandlePage(tuple(sorted(_parse_response(raw), key=_sort_key)))
         except TimeoutError:
             raise BackfillProviderError("timeout") from None
         except TransportError:
@@ -174,7 +170,7 @@ class BitvavoHistoricalCandleProvider:
         for _ in range(_MAX_UNRELATED_MESSAGES):
             try:
                 raw: object = json.loads(await connection.receive(), parse_float=Decimal)
-            except (json.JSONDecodeError, RecursionError):
+            except json.JSONDecodeError, RecursionError:
                 raise BackfillProviderError("invalid_response") from None
             if not isinstance(raw, dict):
                 raise BackfillProviderError("invalid_response")

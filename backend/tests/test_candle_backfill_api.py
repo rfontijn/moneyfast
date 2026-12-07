@@ -247,8 +247,7 @@ async def test_create_idempotency_list_get_cancel_and_unknown_job(
     assert created.json()["source"] == "bitvavo_history"
     assert created.json()["expected_intervals"] == 2
     assert all(
-        item.headers["cache-control"] == "no-store"
-        for item in (created, repeated, conflict)
+        item.headers["cache-control"] == "no-store" for item in (created, repeated, conflict)
     )
     task = manager._task
     assert task is not None
@@ -291,11 +290,31 @@ async def test_create_rejects_invalid_range_allowlist_and_size(
 ) -> None:
     client, _ = backfill_client
 
-    response = await client.post(ROOT, json=create_body(**changes))
+    response = await client.post(ROOT, json=create_body() | changes)
 
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == code
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("start", "0001-01-01T00:00:00+01:00"),
+        ("end", "9999-12-31T23:00:00-01:00"),
+    ],
+)
+async def test_dates_outside_utc_range_are_rejected_with_422(
+    backfill_client: tuple[AsyncClient, HistoricalBackfillManager],
+    field: str,
+    value: str,
+) -> None:
+    client, _ = backfill_client
+
+    response = await client.post(ROOT, json=create_body() | {field: value})
+
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio

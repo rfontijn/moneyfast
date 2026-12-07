@@ -76,7 +76,9 @@ class MemoryStore:
         return self.jobs.get(job_id)
 
     async def list_recent(self, limit: int) -> tuple[BackfillJob, ...]:
-        return tuple(sorted(self.jobs.values(), key=lambda job: job.created_at, reverse=True)[:limit])
+        return tuple(
+            sorted(self.jobs.values(), key=lambda job: job.created_at, reverse=True)[:limit]
+        )
 
     async def mark_running(self, job_id: UUID, started_at: datetime) -> BackfillJob:
         job = replace(
@@ -146,9 +148,7 @@ class MemoryStore:
 class FakeProvider:
     def __init__(
         self,
-        fetch: Callable[
-            [InstrumentId, TimeFrame, datetime, datetime], HistoricalCandlePage
-        ],
+        fetch: Callable[[InstrumentId, TimeFrame, datetime, datetime], HistoricalCandlePage],
     ) -> None:
         self.fetch = fetch
         self.windows: list[tuple[datetime, datetime]] = []
@@ -302,9 +302,7 @@ async def test_missing_trade_intervals_are_not_synthesized() -> None:
     provider = FakeProvider(
         lambda *_: HistoricalCandlePage(tuple(candle_row(ts) for ts in timestamps))
     )
-    service = manager(
-        store, provider, clock
-    )
+    service = manager(store, provider, clock)
     job = await start_job(service, start=T0, end=end)
     await wait_for_job(service)
 
@@ -315,7 +313,7 @@ async def test_missing_trade_intervals_are_not_synthesized() -> None:
 
 
 async def test_invalid_ohlc_alignment_duplicates_and_decimal_types_are_rejected() -> None:
-    end = T0 + timedelta(minutes=6)
+    end = T0 + timedelta(minutes=9)
     clock = FakeClock(end + timedelta(minutes=1))
     store = MemoryStore()
 

@@ -21,6 +21,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.domain.market import InstrumentId, OHLCVCandle, TimeFrame
+
 logger = logging.getLogger(__name__)
 
 HISTORICAL_SOURCE = "bitvavo_history"
@@ -319,7 +320,10 @@ class HistoricalBackfillManager:
                     )
                 )
             except BackfillStoreUnavailable:
-                logger.error("Backfill cancellation could not be persisted", extra={"event": "candle_backfill.finish_failed"})
+                logger.error(
+                    "Backfill cancellation could not be persisted",
+                    extra={"event": "candle_backfill.finish_failed"},
+                )
             raise
         except BackfillProviderError as exc:
             await self._finish_failed(job_id, exc.code)
@@ -409,10 +413,7 @@ class HistoricalBackfillManager:
             if open_time + job.timeframe.duration > cutoff:
                 out_of_window += 1
                 continue
-            if any(
-                not isinstance(value, Decimal) or not value.is_finite()
-                for value in values
-            ):
+            if any(not isinstance(value, Decimal) or not value.is_finite() for value in values):
                 rejected += 1
                 continue
             open_price, high_price, low_price, close_price, volume = values

@@ -13,10 +13,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.api.v1.router import router
+from app.backtesting.jobs import BacktestJobManager
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Database
 from app.infrastructure.persistence.backfill_repository import BackfillRepository
+from app.infrastructure.persistence.backtest_repository import BacktestRepository
 from app.infrastructure.persistence.runtime_repository import RuntimeRepository
 from app.market_data.candles.backfill import HistoricalBackfillManager
 from app.market_data.service import create_market_data_service
@@ -27,6 +29,14 @@ from app.signals.recorder import create_signal_recorder
 logger = logging.getLogger(__name__)
 
 
+def _is_backtest_path(request: Request) -> bool:
+    path: str = request.scope.get("path", request.url.path)
+    root_path: str = request.scope.get("root_path", "")
+    if root_path and (path == root_path or path.startswith(f"{root_path}/")):
+        path = path[len(root_path) :] or "/"
+    return path == "/api/v1/admin/backtests" or path.startswith("/api/v1/admin/backtests/")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else load_settings()
 
@@ -35,7 +45,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         database = Database(settings)
         app.state.database = database
+        backtest_manager: BacktestJobManager | None = None
         backfill_manager: HistoricalBackfillManager | None = None
+        if settings.backtesting_enabled and settings.admin_api_enabled:
+            backtest_manager = BacktestJobManager(
+                BacktestRepository(database.session_factory),
+                max_intervals=settings.backtesting_max_intervals,
+            )
+            app.state.backtest_job_manager = backtest_manager
         if settings.historical_backfill_enabled and settings.admin_api_enabled:
             from app.market_data.providers.bitvavo import (
                 create_bitvavo_historical_candle_provider,
@@ -101,11 +118,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extra={"event": "application_started", "environment": settings.app_environment},
         )
         try:
+            if backtest_manager is not None:
+                await backtest_manager.startup()
             if backfill_manager is not None:
                 await backfill_manager.startup()
             await runtime_controller.initialize()
             yield
         finally:
+            if backtest_manager is not None:
+                await backtest_manager.shutdown()
+                del app.state.backtest_job_manager
             if backfill_manager is not None:
                 await backfill_manager.shutdown()
                 del app.state.candle_backfill_manager
@@ -147,6 +169,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.exception_handler(RequestValidationError)
         async def validation_error(request: Request, exc: RequestValidationError) -> Response:
+            if settings.backtesting_enabled and _is_backtest_path(request):
+                return JSONResponse(
+                    {"detail": {"code": "invalid_request"}},
+                    status_code=422,
+                    headers={"Cache-Control": "no-store"},
+                )
             if paper.is_paper_path(request):
                 return await paper.paper_validation_error(request, exc)
             return await request_validation_exception_handler(request, exc)
@@ -178,6 +206,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.api.v1.admin_candle_backfills import router as backfill_router
 
             app.include_router(backfill_router)
+        if settings.backtesting_enabled:
+            from app.api.v1.admin_backtests import router as backtest_router
+
+            app.include_router(backtest_router)
         if not settings.paper_trading_api_enabled:
 
             @app.exception_handler(Exception)
@@ -234,6 +266,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 )
             response.headers["Cache-Control"] = "no-store"
             return response
+
+    if settings.backtesting_enabled and not settings.paper_trading_api_enabled:
+
+        @app.exception_handler(RequestValidationError)
+        async def backtest_validation_error(
+            request: Request, exc: RequestValidationError
+        ) -> Response:
+            if _is_backtest_path(request):
+                return JSONResponse(
+                    {"detail": {"code": "invalid_request"}},
+                    status_code=422,
+                    headers={"Cache-Control": "no-store"},
+                )
+            return await request_validation_exception_handler(request, exc)
 
     @app.middleware("http")
     async def log_request(

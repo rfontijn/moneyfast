@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import inspect, select, text
+from sqlalchemy import Table, inspect, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -29,9 +29,9 @@ from app.infrastructure.persistence.backfill_repository import BackfillRepositor
 from app.infrastructure.persistence.market_records import InstrumentRecord, OHLCVCandleRecord
 from app.infrastructure.persistence.market_repository import InstrumentRepository
 from app.market_data.candles.backfill import (
+    HISTORICAL_SOURCE,
     BackfillRequest,
     BackfillStatus,
-    HISTORICAL_SOURCE,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -47,10 +47,7 @@ class BackfillMigration(ModuleType):
 
 def migration_module() -> BackfillMigration:
     file_path = (
-        Path(__file__).parents[1]
-        / "migrations"
-        / "versions"
-        / "0006_candle_backfill_jobs.py"
+        Path(__file__).parents[1] / "migrations" / "versions" / "0006_candle_backfill_jobs.py"
     )
     spec = importlib.util.spec_from_file_location("candle_backfill_migration", file_path)
     if spec is None or spec.loader is None:
@@ -84,11 +81,13 @@ async def backfill_database() -> AsyncIterator[
         async with admin.begin() as connection:
             await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         async with engine.begin() as connection:
-            await connection.run_sync(lambda sync: InstrumentRecord.__table__.create(sync))
-            await connection.run_sync(lambda sync: OHLCVCandleRecord.__table__.create(sync))
             await connection.run_sync(
-                lambda sync: apply_migration(sync, migration.upgrade)
+                lambda sync: cast(Table, InstrumentRecord.__table__).create(sync)
             )
+            await connection.run_sync(
+                lambda sync: cast(Table, OHLCVCandleRecord.__table__).create(sync)
+            )
+            await connection.run_sync(lambda sync: apply_migration(sync, migration.upgrade))
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         async with sessions() as session, session.begin():
             await InstrumentRepository(session).add(
@@ -125,9 +124,7 @@ def candle(instrument_id: InstrumentId, close: str = "101") -> OHLCVCandle:
 
 
 async def test_backfill_migration_repository_atomic_counts_and_first_writer_wins(
-    backfill_database: tuple[
-        async_sessionmaker[AsyncSession], AsyncEngine, BackfillMigration
-    ],
+    backfill_database: tuple[async_sessionmaker[AsyncSession], AsyncEngine, BackfillMigration],
 ) -> None:
     sessions, engine, migration = backfill_database
     repository = BackfillRepository(sessions)

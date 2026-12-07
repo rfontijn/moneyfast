@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictStr
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictStr, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1.admin import require_admin
@@ -44,6 +44,29 @@ class CandleBackfillCreateRequest(BaseModel):
     start: AwareDatetime
     end: AwareDatetime
     actor: StrictStr = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.@-]+$")
+
+    @field_validator("job_id", mode="before")
+    @classmethod
+    def _parse_job_id(cls, value: object) -> object:
+        return UUID(value) if isinstance(value, str) else value
+
+    @field_validator("timeframe", mode="before")
+    @classmethod
+    def _parse_timeframe(cls, value: object) -> object:
+        return TimeFrame(value) if isinstance(value, str) else value
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _parse_datetime(cls, value: object) -> object:
+        return datetime.fromisoformat(value) if isinstance(value, str) else value
+
+    @field_validator("start", "end")
+    @classmethod
+    def _normalize_datetime(cls, value: datetime) -> datetime:
+        try:
+            return value.astimezone(UTC)
+        except OverflowError:
+            raise ValueError("datetime is outside the supported UTC range") from None
 
 
 class CandleBackfillJobResponse(BaseModel):
@@ -135,8 +158,8 @@ async def create_candle_backfill(
 ) -> CandleBackfillJobResponse:
     settings = _settings(request)
     manager = _manager(request)
-    start = body.start.astimezone(UTC)
-    end = body.end.astimezone(UTC)
+    start = body.start
+    end = body.end
     timeframe = body.timeframe
     if start >= end:
         raise _invalid("invalid_range")

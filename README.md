@@ -1299,6 +1299,24 @@ serialize as JSON strings. An inconsistent result raises `BacktestReportError`. 
 describes this simulation only; it is no evidence of future profit. See
 [docs/tasks/TASK-021.md](docs/tasks/TASK-021.md).
 
+### Backtest jobs (TASK-024A)
+
+The authenticated admin API can start and inspect persisted offline backtest jobs.
+Jobs use only finalized `bitvavo_history` candles for the stored Bitvavo instrument
+mapping, `1m`, `ema_trend_rsi` 1.0.0, the existing indicator and signal defaults, and
+explicit caller-supplied execution assumptions. The requested range must be complete
+and contiguous, with the full 250-candle indicator warmup; gaps, duplicates, zero-volume
+candles and missing data fail the job rather than being repaired. A job stores only its
+request and compact TASK-021 report, not candle states, fills or trades.
+
+Backtesting is disabled by default. Enabling `BACKTESTING_ENABLED` requires
+`ADMIN_API_ENABLED` and a non-empty `BITVAVO_MARKETS` allowlist. Each process runs at
+most one job; this lock does not coordinate replicas. Jobs cannot be cancelled or
+automatically resumed; after abrupt process loss, queued/running jobs are marked
+`interrupted` on startup. The UI follows in TASK-024B. Results describe a historical
+simulation and do not predict or establish profitability. See
+[docs/tasks/TASK-024A.md](docs/tasks/TASK-024A.md).
+
 ## Checks
 
 From the repository root:

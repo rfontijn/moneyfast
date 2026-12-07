@@ -33,7 +33,7 @@
 | TASK-022A | Backend: runtime-bediening van toegestane backendonderdelen | – | Afgerond en gecommit |
 | TASK-022B | Blazor-pagina voor runtime-bediening | 022A | Afgerond en gecommit |
 | TASK-023 | Historische candles ophalen bij Bitvavo | – | Afgerond en gecommit |
-| TASK-024A | Backend: backtest-jobs | 020, 021, 023 | Gepland |
+| TASK-024A | Backend: backtest-jobs | 020, 021, 023 | In uitvoering |
 | TASK-024B | Blazor-pagina voor historische data en backtests | 022B, 023, 024A | Gepland |
 | TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld; eerst ontwerp | 016, 017, 022 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

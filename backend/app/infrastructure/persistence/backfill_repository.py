@@ -12,11 +12,11 @@ from app.domain.market import InstrumentId, OHLCVCandle, TimeFrame
 from app.infrastructure.persistence.backfill_records import CandleBackfillJobRecord
 from app.infrastructure.persistence.market_repository import CandleRepository
 from app.market_data.candles.backfill import (
+    HISTORICAL_SOURCE,
     BackfillJob,
     BackfillRequest,
     BackfillStatus,
     BackfillStoreUnavailable,
-    HISTORICAL_SOURCE,
 )
 
 

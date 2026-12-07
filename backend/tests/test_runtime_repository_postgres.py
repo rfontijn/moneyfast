@@ -42,8 +42,11 @@ class RuntimeDatabase:
 
 
 def migration_module() -> RuntimeMigration:
-    file_path = Path(__file__).parents[1] / "migrations" / "versions" / (
-        "0005_runtime_component_control.py"
+    file_path = (
+        Path(__file__).parents[1]
+        / "migrations"
+        / "versions"
+        / ("0005_runtime_component_control.py")
     )
     spec = importlib.util.spec_from_file_location("runtime_component_migration", file_path)
     if spec is None or spec.loader is None:
@@ -78,9 +81,7 @@ async def runtime_database() -> AsyncIterator[RuntimeDatabase]:
             await connection.run_sync(
                 lambda sync_connection: apply_migration(sync_connection, migration.upgrade)
             )
-        yield RuntimeDatabase(
-            async_sessionmaker(engine, expire_on_commit=False), engine, migration
-        )
+        yield RuntimeDatabase(async_sessionmaker(engine, expire_on_commit=False), engine, migration)
     finally:
         await engine.dispose()
         async with admin.begin() as connection:

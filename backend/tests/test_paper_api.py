@@ -150,10 +150,16 @@ def paper_harness() -> Harness:
     return harness()
 
 
+class RunningPaperGate:
+    def is_running(self, component_id: str) -> bool:
+        return component_id == "paper_trading"
+
+
 @pytest.fixture
 def paper_app(settings: Settings, paper_harness: Harness) -> FastAPI:
     app = create_app(paper_settings(settings))
     app.state.paper_gateway = paper_harness.gateway
+    app.state.runtime_controller = RunningPaperGate()
     return app
 
 
@@ -380,6 +386,19 @@ async def test_runtime_pause_gate_works_with_asgi_root_path(
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "paper_trading_paused"
     assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_missing_runtime_controller_fails_closed(
+    paper_client: AsyncClient, paper_app: FastAPI, paper_harness: Harness
+) -> None:
+    del paper_app.state.runtime_controller
+    created = await paper_client.post(f"{ROOT}/proposals", json=create_body())
+    approved = await paper_client.post(f"{ROOT}/proposals/{PROPOSAL_ID}/approve")
+
+    assert created.status_code == approved.status_code == 409
+    assert created.json()["detail"]["code"] == "paper_trading_paused"
+    paper_harness.service.approve_proposal.assert_not_awaited()
 
 
 @pytest.mark.asyncio

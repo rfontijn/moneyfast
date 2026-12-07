@@ -331,7 +331,9 @@ async def test_shutdown_flushes_pending_finalized_candles() -> None:
     assert len(h.store.rows) == 1
 
 
-async def test_aggregation_pause_restarts_without_finalizing_open_candles_or_leaking_tasks() -> None:
+async def test_aggregation_pause_restarts_without_finalizing_open_candles_or_leaking_tasks() -> (
+    None
+):
     h = Harness(batch_size=100)
 
     await h.service.start()

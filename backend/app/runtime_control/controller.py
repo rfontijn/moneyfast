@@ -68,7 +68,9 @@ class RuntimeController:
     ) -> None:
         self._repository = repository
         self._allowed = {component_id: allowed[component_id] for component_id in COMPONENTS}
-        self._operations = {component_id: operations.get(component_id) for component_id in COMPONENTS}
+        self._operations = {
+            component_id: operations.get(component_id) for component_id in COMPONENTS
+        }
         self._states = {
             component_id: RuntimeComponentState(
                 component_id=component_id,
@@ -202,8 +204,7 @@ class RuntimeController:
                 dependents = tuple(
                     candidate
                     for candidate in COMPONENTS
-                    if component_id in REQUIRES[candidate]
-                    and self._states[candidate].desired
+                    if component_id in REQUIRES[candidate] and self._states[candidate].desired
                 )
                 if dependents:
                     raise RuntimeApplyError("dependents_enabled", dependents)
@@ -288,9 +289,7 @@ class RuntimeController:
         )
 
     @staticmethod
-    def _copy_persisted(
-        state: RuntimeComponentState, persisted: PersistedRuntimeSetting
-    ) -> None:
+    def _copy_persisted(state: RuntimeComponentState, persisted: PersistedRuntimeSetting) -> None:
         state.desired = persisted.enabled
         state.version = persisted.version
         state.updated_at = persisted.updated_at

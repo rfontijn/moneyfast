@@ -275,8 +275,8 @@ async def internal_error(request: Request, exc: Exception) -> Response:
 
 
 def is_paper_path(request: Request) -> bool:
-    path = request.scope.get("path", request.url.path)
-    root_path = request.scope.get("root_path", "")
+    path: str = request.scope.get("path", request.url.path)
+    root_path: str = request.scope.get("root_path", "")
     if root_path and path.startswith(root_path):
-        path = path[len(root_path):] or "/"
+        path = path[len(root_path) :] or "/"
     return path == "/api/v1/paper" or path.startswith("/api/v1/paper/")

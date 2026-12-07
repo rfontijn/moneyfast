@@ -53,9 +53,7 @@ class StubRepository:
             raise RuntimeVersionConflict(current)
         if current.enabled == enabled:
             return current, False
-        updated = PersistedRuntimeSetting(
-            enabled, current.version + 1, datetime.now(UTC), actor
-        )
+        updated = PersistedRuntimeSetting(enabled, current.version + 1, datetime.now(UTC), actor)
         self.settings[component_id] = updated
         return updated, True
 
@@ -108,15 +106,11 @@ def test_admin_router_is_not_registered_when_disabled(settings: Settings) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authorization", ["", "Basic wrong", "Bearer wrong"])
-async def test_authentication_and_no_store_header(
-    api_app: FastAPI, authorization: str
-) -> None:
+async def test_authentication_and_no_store_header(api_app: FastAPI, authorization: str) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=api_app), base_url="http://testserver"
     ) as client:
-        response = await client.get(
-            f"{ROOT}/runtime", headers={"Authorization": authorization}
-        )
+        response = await client.get(f"{ROOT}/runtime", headers={"Authorization": authorization})
 
     assert response.status_code == 401
     assert response.headers["cache-control"] == "no-store"
@@ -199,9 +193,7 @@ async def test_status_and_update_write_contract(
     assert status.status_code == 200
     assert status.headers["cache-control"] == "no-store"
     assert status.json()["desired_state_available"] is True
-    component = next(
-        item for item in status.json()["components"] if item["id"] == "paper_trading"
-    )
+    component = next(item for item in status.json()["components"] if item["id"] == "paper_trading")
     assert component["desired"] is True
     assert component["version"] == 0
 

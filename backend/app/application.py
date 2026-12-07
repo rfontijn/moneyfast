@@ -72,9 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 else None
             ),
             "signal_persistence": (
-                RuntimeAction(recorder.start, recorder.stop)
-                if recorder is not None
-                else None
+                RuntimeAction(recorder.start, recorder.stop) if recorder is not None else None
             ),
             "paper_trading": None,
         }
@@ -166,14 +164,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "error_type": type(exc).__name__,
                     },
                 )
-                headers = (
-                    {"Cache-Control": "no-store"}
-                    if admin.is_admin_path(request)
-                    else {}
-                )
-                return PlainTextResponse(
-                    "Internal Server Error", status_code=500, headers=headers
-                )
+                headers = {"Cache-Control": "no-store"} if admin.is_admin_path(request) else {}
+                return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
 
         @app.middleware("http")
         async def admin_boundary(

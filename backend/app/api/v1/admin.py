@@ -96,10 +96,10 @@ async def require_admin(
 
 
 def is_admin_path(request: Request) -> bool:
-    path = request.scope.get("path", request.url.path)
-    root_path = request.scope.get("root_path", "")
+    path: str = request.scope.get("path", request.url.path)
+    root_path: str = request.scope.get("root_path", "")
     if root_path and (path == root_path or path.startswith(f"{root_path}/")):
-        path = path[len(root_path):] or "/"
+        path = path[len(root_path) :] or "/"
     return path == "/api/v1/admin" or path.startswith("/api/v1/admin/")
 
 

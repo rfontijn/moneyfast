@@ -23,9 +23,9 @@ _COMPONENT_IDS = (
     "signal_persistence",
     "paper_trading",
 )
-_COMPONENT_CHECK = "component_id IN (" + ", ".join(
-    f"'{component_id}'" for component_id in _COMPONENT_IDS
-) + ")"
+_COMPONENT_CHECK = (
+    "component_id IN (" + ", ".join(f"'{component_id}'" for component_id in _COMPONENT_IDS) + ")"
+)
 
 
 def upgrade() -> None:

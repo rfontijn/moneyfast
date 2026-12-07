@@ -54,9 +54,7 @@ class FakeRepository:
             raise RuntimeVersionConflict(current)
         if current.enabled == enabled:
             return current, False
-        updated = PersistedRuntimeSetting(
-            enabled, current.version + 1, datetime.now(UTC), actor
-        )
+        updated = PersistedRuntimeSetting(enabled, current.version + 1, datetime.now(UTC), actor)
         self.settings[component_id] = updated
         self.writes += 1
         return updated, True
@@ -194,13 +192,9 @@ async def test_prerequisite_dependents_and_env_constraints() -> None:
 
 async def test_idempotence_version_conflict_and_retry_after_failed_apply() -> None:
     repository = FakeRepository()
-    repository.settings["market_data_stream"] = PersistedRuntimeSetting(
-        True, 0, None, None
-    )
+    repository.settings["market_data_stream"] = PersistedRuntimeSetting(True, 0, None, None)
     events: list[str] = []
-    controller = make_controller(
-        repository, events, failing_start="market_data_stream"
-    )
+    controller = make_controller(repository, events, failing_start="market_data_stream")
     await controller.initialize()
     failed = controller.component("market_data_stream")
     assert failed.actual is RuntimeActualState.FAILED
@@ -212,24 +206,18 @@ async def test_idempotence_version_conflict_and_retry_after_failed_apply() -> No
     operation = controller._operations["market_data_stream"]
     assert isinstance(operation, FakeOperation)
     operation.fail_start = None
-    result = await controller.set_enabled(
-        "market_data_stream", True, 0, "operator", "request"
-    )
+    result = await controller.set_enabled("market_data_stream", True, 0, "operator", "request")
     assert result.component.actual is RuntimeActualState.RUNNING
     assert result.changed is False
     assert repository.writes == 0
 
     with pytest.raises(RuntimeVersionConflict):
-        await controller.set_enabled(
-            "market_data_stream", True, 1, "operator", "request"
-        )
+        await controller.set_enabled("market_data_stream", True, 1, "operator", "request")
 
 
 async def test_concurrent_puts_are_serialized() -> None:
     repository = FakeRepository()
-    repository.settings["paper_trading"] = PersistedRuntimeSetting(
-        False, 0, None, None
-    )
+    repository.settings["paper_trading"] = PersistedRuntimeSetting(False, 0, None, None)
     controller = make_controller(repository)
     await controller.initialize()
 
@@ -265,33 +253,19 @@ async def test_put_after_startup_read_failure_reloads_and_reconciles_every_compo
 
     repository.unavailable = False
     repository.settings = {
-        "market_data_stream": PersistedRuntimeSetting(
-            True, 4, datetime.now(UTC), "operator"
-        ),
-        "candle_aggregation": PersistedRuntimeSetting(
-            False, 5, datetime.now(UTC), "operator"
-        ),
-        "market_scanner": PersistedRuntimeSetting(
-            False, 6, datetime.now(UTC), "operator"
-        ),
-        "signal_persistence": PersistedRuntimeSetting(
-            False, 7, datetime.now(UTC), "operator"
-        ),
-        "paper_trading": PersistedRuntimeSetting(
-            False, 8, datetime.now(UTC), "operator"
-        ),
+        "market_data_stream": PersistedRuntimeSetting(True, 4, datetime.now(UTC), "operator"),
+        "candle_aggregation": PersistedRuntimeSetting(False, 5, datetime.now(UTC), "operator"),
+        "market_scanner": PersistedRuntimeSetting(False, 6, datetime.now(UTC), "operator"),
+        "signal_persistence": PersistedRuntimeSetting(False, 7, datetime.now(UTC), "operator"),
+        "paper_trading": PersistedRuntimeSetting(False, 8, datetime.now(UTC), "operator"),
     }
 
-    result = await controller.set_enabled(
-        "market_data_stream", True, 4, "operator", "recovery"
-    )
+    result = await controller.set_enabled("market_data_stream", True, 4, "operator", "recovery")
 
     assert result.changed is False
     assert result.component.version == 4
     assert controller.desired_state_available is True
-    assert {
-        component.component_id: component.desired for component in controller.components()
-    } == {
+    assert {component.component_id: component.desired for component in controller.components()} == {
         "market_data_stream": True,
         "candle_aggregation": False,
         "market_scanner": False,

@@ -9,9 +9,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.infrastructure.database import Base
 from app.runtime_control.models import COMPONENTS
 
-_COMPONENT_CHECK = "component_id IN (" + ", ".join(
-    f"'{component_id}'" for component_id in COMPONENTS
-) + ")"
+_COMPONENT_CHECK = (
+    "component_id IN (" + ", ".join(f"'{component_id}'" for component_id in COMPONENTS) + ")"
+)
 
 
 class RuntimeComponentSettingRecord(Base):

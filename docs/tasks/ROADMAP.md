@@ -36,7 +36,7 @@
 | TASK-024A | Backend: backtest-jobs | 020, 021, 023 | Afgerond en gecommit |
 | TASK-024B | Blazor-pagina voor historische data en backtests | 022B, 023, 024A | Afgerond en gecommit |
 | TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld | 016, 017, 022 | Ontwerp vastgesteld; uitvoering via 025B–025F |
-| TASK-025B | Live-domein en aparte live-administratie: allocatiebewaking (harde EUR-cap), fill-ledger, incidenten en blokkade; geen exchange | 016, 017 | In uitvoering |
+| TASK-025B | Live-domein en aparte live-administratie: allocatiebewaking (harde EUR-cap), fill-ledger, incidenten en blokkade; geen exchange | 016, 017 | Afgerond en gecommit |
 | TASK-025C | Bitvavo read-only reconciliatie: Get order, Get orders, trade history (24-uursvensters, paginering), accountstream als trigger; geen orderplaatsing | 025B | Gepland |
 | TASK-025D | Orderindiening achter verificatievlag: FOK-limit-entry en één stop-loss zonder codGroupId; geen automatische verkoop | 025B, 025C | Gepland |
 | TASK-025E | Live-API: voorstel, goedkeuring per trade, inschakelen en noodstop; LIVE standaard uit | 025D | Gepland |

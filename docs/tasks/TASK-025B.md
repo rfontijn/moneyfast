@@ -1,6 +1,6 @@
 # TASK-025B - Live-handelsadministratie, allocatiebewaking en fill-ledger
 
-Status: in uitvoering.
+Status: afgerond en gecommit.
 
 ## Scope
 

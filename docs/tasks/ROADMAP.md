@@ -37,8 +37,10 @@
 | TASK-024B | Blazor-pagina voor historische data en backtests | 022B, 023, 024A | Afgerond en gecommit |
 | TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld | 016, 017, 022 | Ontwerp vastgesteld; uitvoering via 025B–025F |
 | TASK-025B | Live-domein en aparte live-administratie: allocatiebewaking (harde EUR-cap), fill-ledger, incidenten en blokkade; geen exchange | 016, 017 | Afgerond en gecommit |
-| TASK-025C | Bitvavo read-only reconciliatie: Get order, Get orders, trade history (24-uursvensters, paginering), accountstream als trigger; geen orderplaatsing | 025B | Gepland |
-| TASK-025D | Orderindiening achter verificatievlag: FOK-limit-entry en één stop-loss zonder codGroupId; geen automatische verkoop | 025B, 025C | Gepland |
+| TASK-025C1 | Bitvavo read-only orderreconciliatie via Get order; geen orderplaatsing | 025B | In uitvoering |
+| TASK-025C2 | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 | Gepland |
+| TASK-025C3 | Accountstream als trigger voor REST-hercontrole | 025C1 | Gepland |
+| TASK-025D | Orderindiening achter verificatievlag: FOK-limit-entry en één stop-loss zonder codGroupId; geen automatische verkoop | 025B, 025C2, 025C3 | Gepland |
 | TASK-025E | Live-API: voorstel, goedkeuring per trade, inschakelen en noodstop; LIVE standaard uit | 025D | Gepland |
 | TASK-025F | Blazor-operatorscherm voor live voorstellen, posities, incidenten en noodstop | 025E, 019 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

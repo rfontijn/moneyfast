@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.persistence.live_records import (
@@ -17,9 +17,25 @@ from app.infrastructure.persistence.live_records import (
 )
 from app.live_trading.models import (
     AllocationReservation,
+    ExchangeStatus,
     LiveFill,
+    LiveOrder,
     LivePosition,
+    OrderStatus,
     ReconciliationIncident,
+)
+
+_ACTIVE = (
+    OrderStatus.SUBMITTING.value,
+    OrderStatus.UNKNOWN.value,
+    OrderStatus.OPEN.value,
+    OrderStatus.PARTIALLY_FILLED.value,
+)
+_TERMINAL = (OrderStatus.FILLED.value, OrderStatus.CANCELED.value, OrderStatus.EXPIRED.value)
+_TERMINAL_EXCHANGE = (
+    ExchangeStatus.FILLED.value,
+    ExchangeStatus.CANCELED.value,
+    ExchangeStatus.EXPIRED.value,
 )
 
 
@@ -102,6 +118,31 @@ class LiveRepository:
                 for row in reservations
             ],
         )
+
+    async def reconciliation_candidates(self) -> list[LiveOrder]:
+        """Orders whose exchange outcome is not yet reconciled. Never prepared orders."""
+        unsettled_fill = exists().where(
+            LiveFillRecord.market == LiveOrderRecord.market,
+            LiveFillRecord.exchange_order_id == LiveOrderRecord.exchange_order_id,
+            LiveFillRecord.settled.is_(False),
+        )
+        rows = await self.session.scalars(
+            select(LiveOrderRecord)
+            .where(
+                LiveOrderRecord.status != OrderStatus.PREPARED.value,
+                or_(
+                    LiveOrderRecord.status.in_(_ACTIVE),
+                    LiveOrderRecord.totals_pending.is_(True),
+                    and_(LiveOrderRecord.status.in_(_TERMINAL), unsettled_fill),
+                    and_(
+                        LiveOrderRecord.exchange_status.in_(_TERMINAL_EXCHANGE),
+                        LiveOrderRecord.status.not_in(_TERMINAL),
+                    ),
+                ),
+            )
+            .order_by(LiveOrderRecord.created_at, LiveOrderRecord.id)
+        )
+        return [LiveOrder.model_validate(row, from_attributes=True, strict=False) for row in rows]
 
     async def open_incidents(self) -> list[ReconciliationIncident]:
         rows = await self.session.scalars(select(LiveIncidentRecord).filter_by(resolved_at=None))

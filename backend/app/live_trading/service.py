@@ -406,6 +406,14 @@ class LiveTradingLedger:
                     order.updated_at = max(order.updated_at, self._now(now))
                 await self._reconcile_position(repo, state, policy, entry, now)
 
+    async def orders_requiring_reconciliation(self) -> list[LiveOrder]:
+        """Read only: submitted orders whose exchange outcome is not yet reconciled.
+
+        Sorted by (created_at, id). Prepared orders are never included.
+        """
+        async with self._sessions() as session:
+            return await LiveRepository(session).reconciliation_candidates()
+
     async def open_incident(self, incident: ReconciliationIncident) -> ReconciliationIncident:
         if incident.resolved_at is not None or incident.resolution_reason is not None:
             raise LiveLedgerError("cannot open an already resolved incident")

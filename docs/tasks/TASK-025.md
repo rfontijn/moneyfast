@@ -47,7 +47,9 @@ gedrag na een onzekere submit vóórdat er een exchangeadapter orders mag sturen
 | Taak | Scope | Afhankelijk van |
 |---|---|---|
 | [025B](./TASK-025B.md) | Puur domein, live-ledger, cap en incidenten; geen exchange | 016, 017 |
-| 025C | Alleen-lezen Bitvavo-reconciliatie en accountstream-trigger | 025B |
-| 025D | Gecontroleerde orderindiening en één stop-loss | 025B, 025C |
+| [025C1](./TASK-025C1.md) | Alleen-lezen reconciliatie van eigen orders via Bitvavo Get order | 025B |
+| 025C2 | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 |
+| 025C3 | Accountstream als trigger voor REST-hercontrole | 025C1 |
+| 025D | Gecontroleerde orderindiening en één stop-loss | 025B, 025C2, 025C3 |
 | 025E | Live-API, voorstel en expliciete goedkeuring, inschakelen en noodstop | 025D |
 | 025F | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025E, 019 |

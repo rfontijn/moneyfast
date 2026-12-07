@@ -11,6 +11,8 @@ dependencies = [
     "alembic>=1.16,<2",
     "asyncpg>=0.30,<1",
     "fastapi>=0.115,<1",
+    # Async REST client for read-only Bitvavo order reconciliation (TASK-025C1).
+    "httpx>=0.27,<1",
     # Compatibility bound only: opentelemetry-api 1.46 breaks FastAPI telemetry
     # (get_logger TypeError). See docs/tasks/TASK-017B.md.
     "opentelemetry-api<1.46",
@@ -23,7 +25,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "httpx>=0.27,<1",
     "mypy>=1.10,<2",
     "pytest>=8,<10",
     "pytest-asyncio>=0.24,<2",

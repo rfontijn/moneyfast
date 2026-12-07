@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     bitvavo_reconnect_multiplier: float = Field(default=2, ge=1, le=10)
     bitvavo_reconnect_stable_after_seconds: float = Field(default=60, gt=0, le=3600)
     bitvavo_rate_limit_cooldown_seconds: float = Field(default=900, ge=1, le=3600)
+    historical_backfill_enabled: bool = False
+    historical_backfill_max_intervals: int = Field(default=200_000, ge=1, le=1_000_000)
+    historical_backfill_settlement_seconds: int = Field(default=60, ge=0, le=3600)
+    historical_backfill_request_interval_seconds: float = Field(default=0.25, ge=0.05, le=10)
     bitvavo_order_book_depth: int = Field(default=25, ge=1, le=1000)
     bitvavo_order_book_snapshot_depth: int = Field(default=1000, ge=1, le=1000)
     bitvavo_order_book_snapshot_timeout_seconds: float = Field(default=10, gt=0, le=120)
@@ -254,6 +258,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_bitvavo(self) -> Self:
+        if self.historical_backfill_enabled and not self.admin_api_enabled:
+            raise ValueError("HISTORICAL_BACKFILL_ENABLED requires ADMIN_API_ENABLED")
+        if self.historical_backfill_enabled and not self.bitvavo_markets:
+            raise ValueError("HISTORICAL_BACKFILL_ENABLED requires BITVAVO_MARKETS")
         if self.bitvavo_enabled and not self.bitvavo_markets:
             raise ValueError("BITVAVO_MARKETS is required when BITVAVO_ENABLED is true")
         if not self.bitvavo_channels:

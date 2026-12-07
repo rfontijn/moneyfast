@@ -16,7 +16,9 @@ from app.api.v1.router import router
 from app.core.config import Settings, load_settings
 from app.core.logging import configure_logging
 from app.infrastructure.database import Database
+from app.infrastructure.persistence.backfill_repository import BackfillRepository
 from app.infrastructure.persistence.runtime_repository import RuntimeRepository
+from app.market_data.candles.backfill import HistoricalBackfillManager
 from app.market_data.service import create_market_data_service
 from app.runtime_control.controller import RuntimeAction, RuntimeController
 from app.scanner.runtime import create_scanner
@@ -33,6 +35,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         database = Database(settings)
         app.state.database = database
+        backfill_manager: HistoricalBackfillManager | None = None
+        if settings.historical_backfill_enabled and settings.admin_api_enabled:
+            from app.market_data.providers.bitvavo import (
+                create_bitvavo_historical_candle_provider,
+            )
+
+            backfill_manager = HistoricalBackfillManager(
+                BackfillRepository(database.session_factory),
+                create_bitvavo_historical_candle_provider(settings, database.session_factory),
+                settlement_seconds=settings.historical_backfill_settlement_seconds,
+                request_interval_seconds=settings.historical_backfill_request_interval_seconds,
+                rate_limit_cooldown_seconds=settings.bitvavo_rate_limit_cooldown_seconds,
+            )
+            app.state.candle_backfill_manager = backfill_manager
         if settings.paper_trading_api_enabled:
             from app.paper_trading.runtime import create_paper_gateway
 
@@ -85,9 +101,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             extra={"event": "application_started", "environment": settings.app_environment},
         )
         try:
+            if backfill_manager is not None:
+                await backfill_manager.startup()
             await runtime_controller.initialize()
             yield
         finally:
+            if backfill_manager is not None:
+                await backfill_manager.shutdown()
+                del app.state.candle_backfill_manager
             await runtime_controller.shutdown()
             await market_data.stop()
             del app.state.runtime_controller
@@ -153,6 +174,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from app.api.v1 import admin
 
         app.include_router(admin.router)
+        if settings.historical_backfill_enabled:
+            from app.api.v1.admin_candle_backfills import router as backfill_router
+
+            app.include_router(backfill_router)
         if not settings.paper_trading_api_enabled:
 
             @app.exception_handler(Exception)

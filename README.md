@@ -400,7 +400,7 @@ Revision `0002` creates `signals`. Revision `0003` creates `paper_accounts`,
 `paper_proposals` and `paper_positions`; revision `0004` adds explicit paper-position
 closing and activity watermarks.
 Revision `0005` adds process-local runtime-component desired states and their
-append-only change audit.
+append-only change audit. Revision `0006` adds historical candle-backfill jobs.
 
 ## Market domain
 
@@ -637,6 +637,47 @@ ingeschakelde beheerpagina alleen met een HTTPS-backend-URL. Plain HTTP mag
 alleen naar loopback of naar exact `RuntimeAdmin__TrustedHttpBackendHost`, een
 hostnaam van één label zonder punten. Compose zet die op de interne service
 `backend`.
+
+### Historische candles (TASK-023)
+
+De historische candle-backfill is standaard uitgeschakeld. De routes bestaan
+alleen wanneer zowel `ADMIN_API_ENABLED=true` als
+`HISTORICAL_BACKFILL_ENABLED=true` is ingesteld. De admin-bearertoken blijft
+server-side; Bitvavo-historische candles zijn publieke data en vereisen geen
+exchange-credentials. `BITVAVO_ENABLED` (de live stream) hoeft niet aan te staan.
+`BITVAVO_MARKETS` is wel de allowlist en er moet voor elke markt een bestaande
+instrumentmapping met bron `bitvavo` zijn.
+Pas vóór het inschakelen database-migratie `0006` toe; migraties worden niet
+automatisch bij backendstart uitgevoerd.
+
+| Instelling | Default | Doel |
+| --- | --- | --- |
+| `HISTORICAL_BACKFILL_ENABLED` | `false` | Schakelt de backfillroutes in (naast de admin-API) |
+| `HISTORICAL_BACKFILL_MAX_INTERVALS` | `200000` | Maximum aantal timeframe-intervallen per job (1–1.000.000) |
+| `HISTORICAL_BACKFILL_SETTLEMENT_SECONDS` | `60` | Minimale candle-settlement (0–3600 seconden) |
+| `HISTORICAL_BACKFILL_REQUEST_INTERVAL_SECONDS` | `0.25` | Minimumtijd tussen WebSocket-requests (0.05–10 seconden) |
+
+Een job vraagt uitsluitend het uitgelijnde halfopen bereik `[start, end)` aan.
+De service haalt maximaal 1000 intervallen per venster op, bewaart uitsluitend
+afgesloten candles onder bron `bitvavo_history` en laat intervallen zonder
+trades ontbreken. Elke admin-response heeft `Cache-Control: no-store`.
+
+Voorbeeld (vul een bestaand marktvenster in; `ADMIN_API_TOKEN` komt uit een
+vertrouwde serveromgeving, niet uit de request-body):
+
+```shell
+curl -X POST http://127.0.0.1:8000/api/v1/admin/candle-backfills \
+  -H "Authorization: Bearer $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":"00000000-0000-4000-8000-000000000023","market":"BTC-EUR","timeframe":"1m","start":"2026-01-01T00:00:00Z","end":"2026-01-02T00:00:00Z","actor":"operator"}'
+```
+
+Jobs zijn proceslokaal: er kan één actieve job per backendproces lopen. Bij een
+herstart worden queued/running jobs `interrupted` en niet hervat. Een nieuwe job
+met een nieuw ID kan hetzelfde bereik veilig opnieuw ophalen; first-writer-wins
+behoudt eerder opgeslagen candles. Zie
+[docs/tasks/TASK-023.md](docs/tasks/TASK-023.md) voor de bronvaststelling,
+API-contracten en foutcodes.
 
 Log via HTTPS in op `/paper/login` en open **Admin** op `/admin/runtime`. De
 pagina toont per onderdeel de gewenste en actuele stand; de backend beslist

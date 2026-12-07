@@ -5,12 +5,15 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Numeric,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
@@ -52,10 +55,17 @@ class LiveApprovalRecord(Base):
             name="terms",
         ),
         CheckConstraint("approved_at < expires_at", name="validity"),
+        CheckConstraint("operator_id >= 1", name="operator"),
+        CheckConstraint(
+            "max_protect_base > 0 AND max_protect_base <= amount "
+            "AND risk_evaluated_at <= approved_at AND expires_at < protection_deadline",
+            name="protection",
+        ),
     )
 
     proposal_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    operator_id: Mapped[str] = mapped_column(String(64))
+    approved_by: Mapped[str] = mapped_column(String(64))
+    operator_id: Mapped[int] = mapped_column(BigInteger)
     market: Mapped[str] = mapped_column(String(24))
     amount: Mapped[Decimal]
     max_limit_price: Mapped[Decimal]
@@ -63,6 +73,10 @@ class LiveApprovalRecord(Base):
     stop_trigger: Mapped[Decimal]
     trigger_reference: Mapped[str] = mapped_column(String(16))
     take_profit: Mapped[Decimal]
+    risk_binding_hash: Mapped[str] = mapped_column(String(64))
+    risk_evaluated_at: Mapped[datetime]
+    max_protect_base: Mapped[Decimal]
+    protection_deadline: Mapped[datetime]
     expires_at: Mapped[datetime]
     approved_at: Mapped[datetime]
 
@@ -73,7 +87,7 @@ class LiveOrderRecord(Base):
         UniqueConstraint("market", "exchange_order_id"),
         CheckConstraint(
             "status IN ('prepared', 'submitting', 'unknown', 'open', 'partially_filled', "
-            "'filled', 'canceled', 'expired')",
+            "'filled', 'canceled', 'expired', 'rejected')",
             name="status",
         ),
         CheckConstraint(
@@ -97,6 +111,14 @@ class LiveOrderRecord(Base):
             "AND trigger_reference IS NOT NULL))",
             name="terms",
         ),
+        CheckConstraint("risk_hash IS NULL OR role = 'entry'", name="risk_hash"),
+        # At most one protective stop per entry, ever (TASK-025D0, B-14).
+        Index(
+            "uq_live_orders_one_protective_stop",
+            "entry_id",
+            unique=True,
+            postgresql_where=text("role = 'protective_stop'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
@@ -114,6 +136,7 @@ class LiveOrderRecord(Base):
     approval_hash: Mapped[str | None] = mapped_column(
         ForeignKey("live_approvals.proposal_hash"), unique=True
     )
+    risk_hash: Mapped[str | None] = mapped_column(String(64))
     entry_id: Mapped[UUID | None] = mapped_column(ForeignKey("live_orders.id"), index=True)
     status: Mapped[str] = mapped_column(String(16))
     exchange_status: Mapped[str | None] = mapped_column(String(20))

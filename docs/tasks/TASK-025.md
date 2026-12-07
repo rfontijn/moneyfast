@@ -1,6 +1,6 @@
 # TASK-025 - Live uitvoering met expliciete goedkeuring
 
-Status: ontwerp vastgesteld; uitvoering via 025B–025F.
+Status: ontwerp vastgesteld; uitvoering via 025B–025F, D0 afgerond: GO voor de bouw van 025D1/025D2, live pas na 025E.
 
 ## Besluiten
 
@@ -50,6 +50,8 @@ gedrag na een onzekere submit vóórdat er een exchangeadapter orders mag sturen
 | [025C1](./TASK-025C1.md) | Alleen-lezen reconciliatie van eigen orders via Bitvavo Get order | 025B |
 | [025C2](./TASK-025C2.md) | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 |
 | [025C3](./TASK-025C3.md) | Accountstream als trigger voor REST-hercontrole | 025C1 |
-| 025D | Gecontroleerde orderindiening en één stop-loss | 025B, 025C1, 025C2, 025C3 |
-| 025E | Live-API, voorstel en expliciete goedkeuring, inschakelen en noodstop | 025D |
+| [025D0](./TASK-025D0.md) | Go/no-go-besluit, bewijs-/blockermatrix en besluiten B-01–B-14; geen orderuitvoering | 025B, 025C1, 025C2, 025C3 |
+| [025D1](./TASK-025D1.md) | Offline orkestratie, statusmachine en ledgeraanvullingen met fake exchange | 025D0 |
+| 025D2 | Beperkte Bitvavo-schrijfadapter en contracttests; standaard uit | 025D1 |
+| 025E | Live-API, voorstel en expliciete goedkeuring, inschakelen en noodstop | 025D2 |
 | 025F | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025E, 019 |

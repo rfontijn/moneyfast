@@ -62,9 +62,13 @@ class Migration(ModuleType):
     def downgrade(self) -> None: ...
 
 
-def live_migration() -> Migration:
-    path = Path(__file__).parents[1] / "migrations" / "versions" / "0008_live_ledger.py"
-    spec = spec_from_file_location("migration_0008", path)
+LIVE_MIGRATIONS = ("0008_live_ledger.py", "0009_live_execution.py")
+OPERATOR_ID = 7
+
+
+def load_migration(name: str) -> Migration:
+    path = Path(__file__).parents[1] / "migrations" / "versions" / name
+    spec = spec_from_file_location(f"migration_{name[:4]}", path)
     if spec is None or spec.loader is None:
         raise RuntimeError("live migration module could not be loaded")
     module = module_from_spec(spec)
@@ -72,11 +76,17 @@ def live_migration() -> Migration:
     return cast(Migration, module)
 
 
+def live_migration() -> list[Migration]:
+    """The live ledger migrations, in upgrade order."""
+    return [load_migration(name) for name in LIVE_MIGRATIONS]
+
+
 def terms(market: str = "BTC-EUR") -> tuple[LiveApproval, EntryOrderSpec]:
     return (
         LiveApproval(
             proposal_hash=uuid4().hex * 2,
-            operator_id="operator",
+            approved_by="operator",
+            operator_id=OPERATOR_ID,
             market=market,
             amount=D("1"),
             max_limit_price=D("60"),
@@ -84,7 +94,11 @@ def terms(market: str = "BTC-EUR") -> tuple[LiveApproval, EntryOrderSpec]:
             stop_trigger=D("50"),
             trigger_reference=TriggerReference.LAST_TRADE,
             take_profit=D("70"),
-            expires_at=NOW + timedelta(minutes=5),
+            risk_binding_hash="0" * 64,
+            risk_evaluated_at=NOW,
+            max_protect_base=D("1"),
+            protection_deadline=NOW + timedelta(minutes=30),
+            expires_at=NOW + timedelta(minutes=2),
             approved_at=NOW,
         ),
         EntryOrderSpec(
@@ -167,14 +181,16 @@ async def live_database() -> AsyncIterator[Sessions]:
     engine = create_async_engine(
         url, connect_args={"server_settings": {"timezone": "UTC", "search_path": schema}}
     )
-    migration = live_migration()
+    migrations = live_migration()
 
     def migrate(connection: Connection, *, upgrade: bool) -> None:
         with Operations.context(MigrationContext.configure(connection)):
             if upgrade:
-                migration.upgrade()
+                for migration in migrations:
+                    migration.upgrade()
             else:
-                migration.downgrade()
+                for migration in reversed(migrations):
+                    migration.downgrade()
 
     try:
         async with admin.begin() as connection:
@@ -184,6 +200,8 @@ async def live_database() -> AsyncIterator[Sessions]:
             await connection.run_sync(lambda sync: migrate(sync, upgrade=True))
         yield async_sessionmaker(engine, expire_on_commit=False)
         async with engine.begin() as connection:
+            # Rejected orders cannot be represented before 0009, which refuses to downgrade.
+            await connection.execute(text("TRUNCATE live_orders, live_approvals CASCADE"))
             await connection.run_sync(lambda sync: migrate(sync, upgrade=False))
             tables = await connection.run_sync(lambda sync: inspect(sync).get_table_names())
             assert tables == ["previous_table"]

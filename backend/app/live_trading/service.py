@@ -35,6 +35,7 @@ from app.live_trading.models import (
     OrderSnapshot,
     OrderStatus,
     PositionStatus,
+    ProtectionView,
     Reason,
     ReconciliationIncident,
     ReservationStatus,
@@ -55,7 +56,14 @@ from app.live_trading.rules import (
 
 _UTC: TypeAdapter[datetime] = TypeAdapter(UtcDatetime)
 _REASON: TypeAdapter[str] = TypeAdapter(Reason)
-_TERMINAL = {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.EXPIRED}
+_TERMINAL = {
+    OrderStatus.FILLED,
+    OrderStatus.CANCELED,
+    OrderStatus.EXPIRED,
+    OrderStatus.REJECTED,
+}
+# An entry that ended with some fills but not all: FOK may still do this (B-01).
+_PARTIAL_END = {OrderStatus.CANCELED, OrderStatus.EXPIRED}
 _TERMINAL_EXCHANGE = {ExchangeStatus.FILLED, ExchangeStatus.CANCELED, ExchangeStatus.EXPIRED}
 _OPEN_STOP = {OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED}
 _EXCHANGE_STATUS = {
@@ -143,14 +151,23 @@ class LiveTradingLedger:
             return self._state(state)
 
     async def reserve_entry(
-        self, approval: LiveApproval, order_spec: EntryOrderSpec, now: datetime
+        self,
+        approval: LiveApproval,
+        order_spec: EntryOrderSpec,
+        now: datetime,
+        *,
+        risk_hash: str | None = None,
+        required_cap: Decimal | None = None,
     ) -> LiveOrder:
+        """Reserve the entry. ``required_cap`` demands exactly this policy under the lock."""
         now = _UTC.validate_python(now, strict=True)
         async with self._transaction() as (repo, state, policy):
             # Judge the approval at the time the lock is held, not when the call started.
             now = self._now(now)
             if policy is None:
                 raise LiveLedgerError("live allocation policy is missing")
+            if required_cap is not None and policy.cap_quote != required_cap:
+                raise LiveLedgerError("live allocation policy is not the required cap")
             if await repo.approval(approval.proposal_hash) is not None:
                 raise LiveLedgerError("approval has already been used")
             if await repo.identity_taken(order_spec.id, order_spec.client_order_id):
@@ -177,6 +194,7 @@ class LiveTradingLedger:
                 amount=order_spec.amount,
                 limit_price=order_spec.limit_price,
                 approval_hash=approval.proposal_hash,
+                risk_hash=risk_hash,
                 status=OrderStatus.PREPARED,
                 created_at=now,
                 updated_at=now,
@@ -216,15 +234,13 @@ class LiveTradingLedger:
             position = await repo.session.get(LivePositionRecord, entry.id, with_for_update=True)
             approval = await repo.approval(entry.approval_hash or "")
             if (
-                entry.status != OrderStatus.FILLED
-                or entry.totals_pending
+                not await self._protectable(repo, entry, position, order.amount)
                 or entry.market != order.market
-                or position is None
-                or position.net_base != order.amount
-                or not all(fill.settled for fill in await repo.fills(entry))
                 or approval is None
                 or approval.stop_trigger != order.trigger_price
                 or approval.trigger_reference != order.trigger_reference
+                or order.amount > approval.max_protect_base
+                or not now < approval.protection_deadline
                 or stops
             ):
                 raise LiveLedgerError("stop does not match a fully filled entry or already exists")
@@ -250,14 +266,17 @@ class LiveTradingLedger:
                 ):
                     raise LiveLedgerError("live state or approval no longer permits submission")
             else:
+                # The single protective stop may be sent while trading is blocked; it never
+                # unblocks entries or resolves incidents (TASK-025D0, B-14).
                 position = await repo.session.get(
                     LivePositionRecord, entry.id, with_for_update=True
                 )
+                approval = await repo.approval(entry.approval_hash or "")
                 if (
-                    entry.status != OrderStatus.FILLED
-                    or entry.totals_pending
-                    or position is None
-                    or position.net_base != order.amount
+                    not await self._protectable(repo, entry, position, order.amount)
+                    or approval is None
+                    or order.amount > approval.max_protect_base
+                    or not now < approval.protection_deadline
                 ):
                     raise LiveLedgerError("protective stop no longer matches the entry position")
             order.status = OrderStatus.SUBMITTING
@@ -275,6 +294,68 @@ class LiveTradingLedger:
             order.updated_at = now
             await self._flag(repo, state, IncidentType.UNKNOWN_SUBMIT, now, order_id=order.id)
             await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def mark_rejected(self, order_id: UUID, now: datetime) -> None:
+        """Record a definitive exchange rejection of a submitting order (B-12).
+
+        The caller decides definitiveness from the proven contract; anything else must use
+        ``mark_unknown``. A rejected entry releases its reservation. A rejected stop leaves the
+        position unprotected, so its protection incident and blocked state remain.
+        """
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, policy):
+            now = self._now(now)
+            entry, order = await self._order(repo, order_id)
+            if (
+                order.status != OrderStatus.SUBMITTING
+                or order.exchange_order_id is not None
+                or order.exchange_status is not None
+                or now < order.updated_at
+            ):
+                raise LiveLedgerError("only a submitting order without exchange state is rejected")
+            order.status = OrderStatus.REJECTED
+            order.updated_at = now
+            await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def recover_submitting(self, now: datetime) -> list[UUID]:
+        """Mark every order left in ``submitting`` as unknown; returns their IDs.
+
+        Run only while no submission is in flight, such as at startup. The send may or may
+        not have happened, so each one opens an incident, blocks and keeps its reservation.
+        Nothing is retried or released (B-08).
+        """
+        now = _UTC.validate_python(now, strict=True)
+        async with self._sessions() as session:
+            order_ids = await LiveRepository(session).submitting_order_ids()
+        for order_id in order_ids:
+            await self.mark_unknown(order_id, max(now, self._clock()))
+        return order_ids
+
+    async def allocation_policy(self) -> LiveAllocationPolicy | None:
+        """Read only: the current allocation policy."""
+        async with self._sessions() as session:
+            row = await session.get(LivePolicyRecord, 1)
+            return None if row is None else LiveAllocationPolicy(cap_quote=row.cap_quote)
+
+    async def protection_view(self, entry_id: UUID) -> ProtectionView | None:
+        """Read only: what is needed to decide on the single protective stop of an entry."""
+        async with self._sessions() as session:
+            repo = LiveRepository(session)
+            entry = await session.get(LiveOrderRecord, entry_id)
+            if entry is None or entry.role != OrderRole.ENTRY:
+                return None
+            approval = await repo.approval(entry.approval_hash or "")
+            if approval is None:
+                return None
+            position = await session.get(LivePositionRecord, entry_id)
+            fills = await repo.fills(entry)
+            return ProtectionView(
+                entry=_live_order(entry),
+                approval=LiveApproval.model_validate(approval, from_attributes=True, strict=False),
+                net_base=None if position is None else position.net_base,
+                has_stop=await repo.stop_exists(entry_id),
+                fills_settled=bool(fills) and all(fill.settled for fill in fills),
+            )
 
     async def release_expired_entry(self, order_id: UUID, now: datetime) -> None:
         """Release only a never-submitted entry whose approval has expired."""
@@ -500,6 +581,29 @@ class LiveTradingLedger:
         if order is None:
             raise LiveLedgerError("live order not found")
         return entry, order
+
+    @staticmethod
+    async def _protectable(
+        repo: LiveRepository,
+        entry: LiveOrderRecord,
+        position: LivePositionRecord | None,
+        amount: Decimal,
+    ) -> bool:
+        """Whether a stop of exactly ``amount`` matches the confirmed, settled entry position.
+
+        A fully filled entry qualifies, and so does an entry that ended partially filled
+        (B-01/B-14). Incidents and the blocked state are deliberately not consulted here.
+        """
+        if entry.totals_pending or position is None or position.net_base != amount:
+            return False
+        fills = await repo.fills(entry)
+        if not fills or not all(fill.settled for fill in fills):
+            return False
+        if entry.status == OrderStatus.FILLED:
+            return True
+        with localcontext(accounting_context()):
+            filled = sum((fill.amount for fill in fills), ZERO)
+        return entry.status in _PARTIAL_END and ZERO < filled < entry.amount
 
     @staticmethod
     def _block(state: LiveStateRecord, kind: IncidentType) -> None:

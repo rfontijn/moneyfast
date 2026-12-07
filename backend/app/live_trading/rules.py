@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, Context, Decimal, Inexact, InvalidOperation, localcontext
 
 from app.domain.market.values import UtcDatetime
+from app.live_trading.limits import STOP_NOTIONAL_MARGIN
 from app.live_trading.models import (
     AllocationReservation,
     EntryOrderSpec,
@@ -11,6 +12,7 @@ from app.live_trading.models import (
     LiveAllocationPolicy,
     LiveApproval,
     LiveFill,
+    LiveMarketTerms,
     LivePosition,
     LiveTradingState,
     OrderSnapshot,
@@ -160,3 +162,76 @@ def reported_quote_fee_covered(
 
 def protection_matches(net_base: Decimal, remaining_amounts: Sequence[Decimal]) -> bool:
     return net_base > ZERO and tuple(remaining_amounts) == (net_base,)
+
+
+def is_step_multiple(value: Decimal, step: Decimal) -> bool:
+    """Whether ``value`` is an exact whole multiple of ``step``. Never rounds."""
+    with localcontext(accounting_context()):
+        return value % step == ZERO
+
+
+def fits_decimals(value: Decimal, decimals: int) -> bool:
+    """Whether ``value`` has at most ``decimals`` decimals. Never rounds."""
+    with localcontext(accounting_context()) as ctx:
+        exponent = value.normalize(ctx).as_tuple().exponent
+    return isinstance(exponent, int) and -exponent <= decimals
+
+
+def _stop_problems(net_base: Decimal, trigger: Decimal, terms: LiveMarketTerms) -> list[str]:
+    with localcontext(accounting_context()):
+        problems = []
+        if not terms.trading:
+            problems.append("market_not_trading")
+        if "stop_loss" not in terms.order_types:
+            problems.append("stop_loss_not_supported")
+        if not is_step_multiple(trigger, terms.tick_size):
+            problems.append("stop_trigger_not_on_tick")
+        if net_base < terms.min_base:
+            problems.append("stop_below_min_base")
+        if net_base * trigger < STOP_NOTIONAL_MARGIN * terms.min_quote:
+            problems.append("stop_below_min_quote_margin")
+        return problems
+
+
+def entry_term_problems(
+    approval: LiveApproval, spec: EntryOrderSpec, terms: LiveMarketTerms
+) -> tuple[str, ...]:
+    """Why the entry and its future stop cannot be placed exactly; empty when they can.
+
+    Nothing is rounded (B-03). The stop checks use the worst-case net base amount after a
+    taker fee in the base asset (B-04).
+    """
+    with localcontext(accounting_context()):
+        problems = []
+        if terms.market != spec.market or approval.market != spec.market:
+            problems.append("market_mismatch")
+        if "limit" not in terms.order_types:
+            problems.append("limit_not_supported")
+        if not is_step_multiple(spec.limit_price, terms.tick_size):
+            problems.append("limit_price_not_on_tick")
+        if not fits_decimals(spec.amount, terms.quantity_decimals):
+            problems.append("amount_precision")
+        if spec.amount * spec.limit_price < terms.min_quote:
+            problems.append("entry_below_min_quote")
+        worst_net = spec.amount * (1 - spec.max_taker_fee_rate)
+        problems.extend(_stop_problems(worst_net, approval.stop_trigger, terms))
+        return tuple(dict.fromkeys(problems))
+
+
+def stop_term_problems(
+    net_base: Decimal, approval: LiveApproval, terms: LiveMarketTerms
+) -> tuple[str, ...]:
+    """Why the single stop cannot cover exactly ``net_base``; empty when it can (B-03/B-06)."""
+    problems = []
+    if terms.market != approval.market:
+        problems.append("market_mismatch")
+    if net_base <= ZERO:
+        problems.append("no_position")
+    elif not fits_decimals(net_base, terms.quantity_decimals):
+        # Rounding would leave part of the position unprotected.
+        problems.append("net_amount_not_representable")
+    if net_base > approval.max_protect_base:
+        problems.append("above_approved_protection")
+    if net_base > ZERO:
+        problems.extend(_stop_problems(net_base, approval.stop_trigger, terms))
+    return tuple(dict.fromkeys(problems))

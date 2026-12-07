@@ -1,9 +1,13 @@
 """Read-only scan of the exchange order list and trade history through the LiveTradingLedger.
 
-The scanner books missed fills of known local orders with ``record_fill`` and reports what it
-could not attribute. It never submits, amends or cancels orders, never imports external orders,
-never estimates totals, never simulates a snapshot, never releases reservations and never
-resolves incidents. Order totals are confirmed only by the Get order reconciler (TASK-025C1).
+The scanner books missed fills of known local orders from the order list with ``record_fill``
+and reports what it could not attribute. Trade history is discovery only (TASK-025D0, B-09):
+its fill IDs are not proven equal to Get order fill IDs, so a trade of a known order is never
+booked. It only asks the Get order reconciler to read that order again.
+
+It never submits, amends or cancels orders, never imports external orders, never estimates
+totals, never simulates a snapshot, never releases reservations and never resolves incidents.
+Order totals are confirmed only by the Get order reconciler (TASK-025C1).
 
 Pagination is fail-closed: the inclusivity of ``start``/``end``, the sort key and the retention
 of Bitvavo's list endpoints are not confirmed, so a scan never reports complete coverage.
@@ -92,6 +96,8 @@ class WindowScan(DomainModel):
     fetched: int = 0
     # Fills offered to the ledger; identical repeats are no-ops there.
     processed: int = 0
+    # Trades of known orders, not booked: the order is left to the Get order reconciler.
+    rechecked: int = 0
     # Identical repeats of a trade within this scan (overlapping pages or windows).
     deduplicated: int = 0
     # Not booked: an identity conflict, an unknown own order or a ledger rejection.
@@ -111,7 +117,8 @@ class HistoryScanReport(DomainModel):
     outcome: ScanOutcome
     windows: tuple[WindowScan, ...]
     unknown_own_orders: tuple[UnknownOwnOrder, ...] = ()
-    # Local orders matched only by client order ID; the Get order reconciler links them.
+    # Local orders the Get order reconciler must still link or confirm: matched only by client
+    # order ID, or seen in trade history while not yet reconciled.
     unresolved_orders: tuple[UUID, ...] = ()
     conflicts: tuple[UUID, ...] = ()
     confirmation: ReconciliationReport | None = None
@@ -162,6 +169,7 @@ def _key(fill: LiveFill) -> FillKey:
 class _Counts:
     def __init__(self) -> None:
         self.processed = 0
+        self.rechecked = 0
         self.deduplicated = 0
         self.rejected = 0
         self.external = 0
@@ -199,6 +207,7 @@ def _window(
         pages=pages,
         fetched=fetched,
         processed=counts.processed,
+        rechecked=counts.rechecked,
         deduplicated=counts.deduplicated,
         rejected=counts.rejected,
         external=counts.external,
@@ -413,7 +422,8 @@ class HistoryScanner:
                 await self._conflict(scan, local, "Exchange trade reports another client ID")
                 counts.rejected += 1
                 return
-            await self._book(scan, fill, counts)
+            self._recheck(scan, local)
+            counts.rechecked += 1
             return
         if trade.client_order_id is not None:
             linked = await self._ledger.order_by_client_id(trade.client_order_id)
@@ -442,6 +452,18 @@ class HistoryScanner:
         # The Get order reconciler links the identity; nothing is booked here.
         scan.unresolved[local.id] = None
         return False
+
+    @staticmethod
+    def _recheck(scan: _Scan, local: LiveOrder) -> None:
+        """Leave a trade of a known order to the Get order reconciler; never book it.
+
+        A reconciled terminal order already matched its Get order totals, which a later
+        trade cannot change, so it is not revisited. Any other order must be confirmed by
+        the reconciler in this scan, or the scan is incomplete.
+        """
+        if local.status in _TERMINAL and not local.totals_pending:
+            return
+        scan.unresolved[local.id] = None
 
     async def _book(self, scan: _Scan, fill: LiveFill, counts: _Counts) -> None:
         try:

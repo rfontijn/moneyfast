@@ -1,4 +1,9 @@
-"""Provider-neutral, read-only view of an exchange order. No submit, amend or cancel."""
+"""Provider-neutral exchange contracts for live orders.
+
+The readers are read-only. The single writer may place exactly two order shapes: a FOK limit
+buy and one stop-loss sell (TASK-025D0). There is no amend, cancel, market order or generic
+request, and nothing here retries.
+"""
 
 from datetime import datetime
 from enum import StrEnum
@@ -8,14 +13,20 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.domain.market.values import AssetCode, DomainModel, ExternalId
+from app.live_trading.limits import (
+    DEFINITIVE_REJECTION_CODES,
+    DEFINITIVE_REJECTION_HTTP_STATUS,
+)
 from app.live_trading.models import (
     ExchangeStatus,
     FillSource,
     LiveFill,
+    LiveOperatorId,
     Market,
     NonNegativeAmount,
     PositiveAmount,
     Reason,
+    TriggerReference,
 )
 
 ExchangeOrderType = Literal[
@@ -192,3 +203,77 @@ class ExchangeHistoryReader(Protocol):
     ) -> ExchangeTradePage:
         """Read one page of own trades of one market within at most 24 hours."""
         ...
+
+
+class EntryPlacement(DomainModel):
+    """A FOK limit buy. There is deliberately no group ID field."""
+
+    market: Market
+    client_order_id: UUID
+    operator_id: LiveOperatorId
+    amount: PositiveAmount
+    limit_price: PositiveAmount
+    side: Literal["buy"] = "buy"
+    order_type: Literal["limit"] = "limit"
+    time_in_force: Literal["FOK"] = "FOK"
+
+
+class StopPlacement(DomainModel):
+    """The single stop-loss sell of one entry. There is deliberately no group ID field."""
+
+    market: Market
+    client_order_id: UUID
+    operator_id: LiveOperatorId
+    amount: PositiveAmount
+    trigger_price: PositiveAmount
+    trigger_reference: TriggerReference
+    side: Literal["sell"] = "sell"
+    order_type: Literal["stop_loss"] = "stop_loss"
+    trigger_type: Literal["price"] = "price"
+
+
+class SubmitOutcome(StrEnum):
+    # The exchange returned an order identity for this request.
+    ACCEPTED = "accepted"
+    # The exchange returned an error response; whether it is definitive is decided separately.
+    REJECTED = "rejected"
+    # Anything else: timeout, transport failure, unreadable or ambiguous response.
+    UNKNOWN = "unknown"
+
+
+class SubmitResult(DomainModel):
+    outcome: SubmitOutcome
+    exchange_order_id: ExternalId | None = None
+    http_status: int | None = None
+    error_code: int | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        if (self.exchange_order_id is not None) != (self.outcome == SubmitOutcome.ACCEPTED):
+            raise ValueError("an exchange order ID is present exactly when accepted")
+        if self.outcome == SubmitOutcome.REJECTED and (
+            self.http_status is None or self.error_code is None
+        ):
+            raise ValueError("a rejection states its HTTP status and error code")
+        return self
+
+    @property
+    def definitively_rejected(self) -> bool:
+        """Only a parsed HTTP 400 with an allow-listed error code (TASK-025D0, B-12)."""
+        return (
+            self.outcome == SubmitOutcome.REJECTED
+            and self.http_status == DEFINITIVE_REJECTION_HTTP_STATUS
+            and self.error_code in DEFINITIVE_REJECTION_CODES
+        )
+
+
+class ExchangeOrderWriter(Protocol):
+    """Places exactly one order per call and never retries.
+
+    An implementation reports every failure as a result; an exception is treated by the
+    caller as an unknown outcome as well.
+    """
+
+    async def place_fok_entry(self, placement: EntryPlacement) -> SubmitResult: ...
+
+    async def place_protective_stop(self, placement: StopPlacement) -> SubmitResult: ...

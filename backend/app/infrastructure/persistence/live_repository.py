@@ -72,6 +72,12 @@ class LiveRepository:
         )
         return list(result)
 
+    async def stop_exists(self, entry_id: UUID) -> bool:
+        found = await self.session.scalar(
+            select(LiveOrderRecord.id).filter_by(entry_id=entry_id).limit(1)
+        )
+        return found is not None
+
     async def identity_taken(self, order_id: UUID, client_order_id: UUID) -> bool:
         existing = await self.session.scalar(
             select(LiveOrderRecord.id)
@@ -148,6 +154,15 @@ class LiveRepository:
             .order_by(LiveOrderRecord.created_at, LiveOrderRecord.id)
         )
         return [LiveOrder.model_validate(row, from_attributes=True, strict=False) for row in rows]
+
+    async def submitting_order_ids(self) -> list[UUID]:
+        """Orders persisted as submitting: their send may or may not have happened."""
+        rows = await self.session.scalars(
+            select(LiveOrderRecord.id)
+            .filter_by(status=OrderStatus.SUBMITTING.value)
+            .order_by(LiveOrderRecord.created_at, LiveOrderRecord.id)
+        )
+        return list(rows)
 
     async def open_incidents(self) -> list[ReconciliationIncident]:
         rows = await self.session.scalars(select(LiveIncidentRecord).filter_by(resolved_at=None))

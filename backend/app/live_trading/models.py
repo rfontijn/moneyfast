@@ -13,6 +13,7 @@ from app.domain.market.values import (
     NonNegativeDecimal,
     UtcDatetime,
 )
+from app.live_trading.limits import APPROVAL_MAX_TTL, PROTECTION_MAX_WINDOW
 
 Market = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{1,20}-EUR$")]
 PositiveAmount = Annotated[
@@ -24,6 +25,12 @@ NonNegativeAmount = Annotated[
 FeeRate = Annotated[NonNegativeAmount, Field(lt=1)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
 ProposalHash = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+# A lowercase hexadecimal SHA-256 digest.
+Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+# The Bitvavo ``operatorId`` that ScalpAI sends: a positive signed 64-bit integer (S9).
+LiveOperatorId = Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
+QuantityDecimals = Annotated[int, Field(strict=True, ge=0, le=18)]
+LiveOrderType = Literal["limit", "stop_loss"]
 
 
 class TradingStatus(StrEnum):
@@ -46,6 +53,8 @@ class OrderStatus(StrEnum):
     FILLED = "filled"
     CANCELED = "canceled"
     EXPIRED = "expired"
+    # Definitively rejected by the exchange (B-12); never linked to an exchange order.
+    REJECTED = "rejected"
 
 
 class ExchangeStatus(StrEnum):
@@ -112,15 +121,27 @@ class LiveAllocationPolicy(DomainModel):
 
 
 class LiveApproval(DomainModel):
+    """One explicit, time-bound operator approval of exactly one entry and its single stop."""
+
     proposal_hash: ProposalHash
-    operator_id: ExternalId
+    # The human operator who approved; never sent to the exchange.
+    approved_by: ExternalId
+    # The ScalpAI Bitvavo ``operatorId`` sent with every order of this approval.
+    operator_id: LiveOperatorId
     market: Market
     amount: PositiveAmount
     max_limit_price: PositiveAmount
     max_total_cost: PositiveAmount
     stop_trigger: PositiveAmount
     trigger_reference: TriggerReference
+    # A notification target only: never a sell order.
     take_profit: PositiveAmount
+    # SHA-256 of the risk input and assessment the operator saw (B-13).
+    risk_binding_hash: Digest
+    risk_evaluated_at: UtcDatetime
+    # The single protective stop may cover at most this base amount, before this time (B-14).
+    max_protect_base: PositiveAmount
+    protection_deadline: UtcDatetime
     expires_at: UtcDatetime
     approved_at: UtcDatetime
 
@@ -128,6 +149,16 @@ class LiveApproval(DomainModel):
     def validate_terms(self) -> Self:
         if self.expires_at <= self.approved_at:
             raise ValueError("approval must expire after it was granted")
+        if self.expires_at - self.approved_at > APPROVAL_MAX_TTL:
+            raise ValueError("approval validity exceeds the maximum")
+        if self.risk_evaluated_at > self.approved_at:
+            raise ValueError("the approved risk assessment must precede the approval")
+        if not self.expires_at < self.protection_deadline:
+            raise ValueError("the protection deadline must follow the approval expiry")
+        if self.protection_deadline - self.approved_at > PROTECTION_MAX_WINDOW:
+            raise ValueError("the protection deadline exceeds the maximum window")
+        if self.max_protect_base > self.amount:
+            raise ValueError("the protected amount cannot exceed the entry amount")
         if not self.stop_trigger < self.max_limit_price < self.take_profit:
             raise ValueError("approval prices must bracket the entry limit")
         return self
@@ -158,6 +189,8 @@ class LiveOrder(DomainModel):
     trigger_price: PositiveAmount | None = None
     trigger_reference: TriggerReference | None = None
     approval_hash: ProposalHash | None = None
+    # SHA-256 of the fresh risk input and assessment at submission; entries only (B-13).
+    risk_hash: Digest | None = None
     entry_id: UUID | None = None
     status: OrderStatus
     exchange_status: ExchangeStatus | None = None
@@ -186,6 +219,7 @@ class LiveOrder(DomainModel):
                 and self.time_in_force is None
                 and self.limit_price is None
                 and self.approval_hash is None
+                and self.risk_hash is None
                 and self.entry_id is not None
                 and self.trigger_price is not None
                 and self.trigger_reference is not None
@@ -232,6 +266,23 @@ class OrderSnapshot(DomainModel):
     observed_at: UtcDatetime
 
 
+class LiveMarketTerms(DomainModel):
+    """Current exchange rules of one market, as needed to place the entry and its stop.
+
+    Provider-neutral: ``order_types`` uses ScalpAI's order type names. ``observed_at`` is
+    when the terms were read; it proves nothing about any other time.
+    """
+
+    market: Market
+    observed_at: UtcDatetime
+    trading: bool
+    tick_size: PositiveAmount
+    quantity_decimals: QuantityDecimals
+    min_base: PositiveAmount
+    min_quote: PositiveAmount
+    order_types: frozenset[LiveOrderType]
+
+
 class LivePosition(DomainModel):
     entry_id: UUID
     net_base: FiniteDecimal
@@ -246,6 +297,17 @@ class AllocationReservation(DomainModel):
     reserved_quote: NonNegativeDecimal
     max_taker_fee_rate: FeeRate
     status: ReservationStatus
+
+
+class ProtectionView(DomainModel):
+    """Read-only state used to decide on the single protective stop of one entry."""
+
+    entry: LiveOrder
+    approval: LiveApproval
+    # The reconciled net base position; ``None`` when no fill created a position.
+    net_base: FiniteDecimal | None
+    has_stop: bool
+    fills_settled: bool
 
 
 class ReconciliationIncident(DomainModel):

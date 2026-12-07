@@ -261,7 +261,8 @@ def test_trade_windows_reject_invalid_or_unbounded_ranges(start: datetime, end: 
 
 @pytest.mark.asyncio
 async def test_backward_pagination_dedupes_the_inclusive_boundary() -> None:
-    local = local_order()
+    # A reconciled terminal order: its trades need no Get order recheck.
+    local = local_order(status=OrderStatus.FILLED)
     newest, middle, oldest = (NOW - timedelta(minutes=minutes) for minutes in (1, 2, 3))
     reader = FakeReader(
         trades=(
@@ -279,9 +280,10 @@ async def test_backward_pagination_dedupes_the_inclusive_boundary() -> None:
         middle + MILLISECOND,
         oldest + MILLISECOND,
     ]
-    assert [fill.fill_id for fill in ledger.fills] == ["fill-3", "fill-2", "fill-1"]
+    assert ledger.fills == []
     window = trade_window(report)
-    assert (window.pages, window.fetched, window.processed, window.deduplicated) == (3, 5, 3, 2)
+    assert (window.pages, window.fetched, window.rechecked, window.deduplicated) == (3, 5, 3, 2)
+    assert window.processed == 0
     assert window.coverage == Coverage.EXHAUSTED_UNCONFIRMED
     assert report.outcome == ScanOutcome.COMPLETED_UNCONFIRMED
 
@@ -378,17 +380,46 @@ async def test_unavailable_trade_read_is_reported_without_mutation(
 
 
 @pytest.mark.asyncio
-async def test_fill_of_a_known_order_is_booked_through_record_fill() -> None:
-    local = local_order()
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [
+        (OrderStatus.OPEN, ScanOutcome.INCOMPLETE),
+        (OrderStatus.FILLED, ScanOutcome.COMPLETED_UNCONFIRMED),
+    ],
+)
+async def test_trade_of_a_known_order_is_never_booked_but_rechecked(
+    status: OrderStatus, outcome: ScanOutcome
+) -> None:
+    # TASK-025D0, B-09: trade-history fill IDs are not proven equal to Get order fill IDs.
+    local = local_order(status=status)
     ledger = FakeLedger(local)
 
     report = await scan(
         ledger, FakeReader(trades=(trades(trade("fill-1", client=local.client_order_id)),))
     )
 
-    assert [fill.fill_id for fill in ledger.fills] == ["fill-1"]
+    assert ledger.fills == []
+    assert "record_fill" not in ledger.calls
     assert set(ledger.calls) <= ALLOWED
-    assert trade_window(report).processed == 1
+    window = trade_window(report)
+    assert (window.processed, window.rechecked) == (0, 1)
+    # An unreconciled order is left to the Get order reconciler in this scan.
+    assert report.unresolved_orders == ((local.id,) if status == OrderStatus.OPEN else ())
+    assert report.outcome == outcome
+
+
+@pytest.mark.asyncio
+async def test_rechecked_order_confirmed_by_get_order_completes_the_scan() -> None:
+    local = local_order()
+    confirmer = FixedConfirmer(ReconciliationOutcome.RECONCILED, order_id=local.id)
+
+    report = await scan(
+        FakeLedger(local),
+        FakeReader(trades=(trades(trade("fill-1", client=local.client_order_id)),)),
+        confirmer=confirmer,
+    )
+
+    assert confirmer.cycles == 1
     assert report.outcome == ScanOutcome.COMPLETED_UNCONFIRMED
 
 
@@ -516,13 +547,16 @@ async def test_conflicting_client_identity_blocks_without_booking() -> None:
 async def test_ledger_rejection_is_reported_and_the_scan_continues(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    ledger = FakeLedger(local_order(), reject_fills=True)
-    page = trades(trade("fill-2"), trade("fill-1", NOW - MILLISECOND))
+    local = local_order()
+    ledger = FakeLedger(local, reject_fills=True)
+    page = orders(
+        view(local, ExchangeStatus.FILLED, order_fill("fill-1", "0.5"), order_fill("fill-2", "0.5"))
+    )
 
-    report = await scan(ledger, FakeReader(trades=(page,)))
+    report = await scan(ledger, FakeReader(orders=(page,)))
 
     assert ledger.calls.count("record_fill") == 2
-    assert trade_window(report).rejected == 2
+    assert report.windows[0].rejected == 2
     assert report.outcome == ScanOutcome.LEDGER_CONFLICT
     assert "history fill rejected" in caplog.text
 
@@ -640,31 +674,33 @@ async def fill_count(sessions: Sessions) -> int:
 
 
 @pytest.mark.asyncio
-async def test_repeated_scan_books_each_fill_once(live_database: Sessions) -> None:
-    ledger = await armed(live_database)
-    order = await open_entry(ledger)
-    page = trades(trade("fill-1", client=order.client_order_id))
-
-    for _ in range(2):
-        report = await scan(ledger, FakeReader(trades=(page,)))
-        assert report.outcome == ScanOutcome.COMPLETED_UNCONFIRMED
-
-    assert await fill_count(live_database) == 1
-    assert IncidentType.FILL_CONFLICT not in await incident_kinds(live_database)
-
-
-@pytest.mark.asyncio
-async def test_changed_repeat_of_a_booked_fill_conflicts(live_database: Sessions) -> None:
+async def test_trade_history_never_books_into_the_ledger(live_database: Sessions) -> None:
+    # TASK-025D0, B-09: only Get order fills are booked, so trades cannot double-book.
     ledger = await armed(live_database)
     order = await open_entry(ledger)
     first = trade("fill-1", client=order.client_order_id)
-    await scan(ledger, FakeReader(trades=(trades(first),)))
-
     changed = trade("fill-1", client=order.client_order_id, amount="0.4")
-    await scan(ledger, FakeReader(trades=(trades(changed),)))
+
+    for page in (trades(first), trades(first), trades(changed)):
+        report = await scan(ledger, FakeReader(trades=(page,)))
+        assert report.unresolved_orders == (order.id,)
+        assert report.outcome == ScanOutcome.INCOMPLETE
+
+    assert await fill_count(live_database) == 0
+    assert await incident_kinds(live_database) == []
+
+
+@pytest.mark.asyncio
+async def test_order_list_fill_is_booked_once(live_database: Sessions) -> None:
+    ledger = await armed(live_database)
+    order = await open_entry(ledger)
+    page = orders(view(order, ExchangeStatus.PARTIALLY_FILLED, order_fill("fill-1", "0.5")))
+
+    for _ in range(2):
+        await scan(ledger, FakeReader(orders=(page,)))
 
     assert await fill_count(live_database) == 1
-    assert IncidentType.FILL_CONFLICT in await incident_kinds(live_database)
+    assert IncidentType.FILL_CONFLICT not in await incident_kinds(live_database)
 
 
 @pytest.mark.asyncio

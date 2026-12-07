@@ -1,11 +1,17 @@
 ﻿@inherits LayoutComponentBase
 
+@inject Microsoft.Extensions.Options.IOptions<ScalpAI.Web.Configuration.RuntimeAdminOptions> RuntimeAdmin
+
 <header class="app-header">
     <a class="brand" href="/">ScalpAI</a>
     <span class="tagline">Advisory trading intelligence &middot; no autonomous trading</span>
     <nav class="app-nav" aria-label="Main">
         <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
         <NavLink href="signals">Signals</NavLink>
+        @if (RuntimeAdmin.Value.Enabled)
+        {
+            <NavLink href="admin/runtime" data-enhance-nav="false">Admin</NavLink>
+        }
     </nav>
 </header>
 

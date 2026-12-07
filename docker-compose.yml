@@ -84,6 +84,10 @@ services:
       Backend__BaseUrl: http://backend:8000/
       # The browser-facing paper UI stays disabled unless separately configured.
       PaperTrading__Enabled: ${PAPER_TRADING_UI_ENABLED:-false}
+      RuntimeAdmin__Enabled: ${RUNTIME_ADMIN_UI_ENABLED:-false}
+      RuntimeAdmin__BackendToken: ${ADMIN_API_TOKEN:-}
+      # Plain HTTP for the admin token is allowed only to this internal Compose service.
+      RuntimeAdmin__TrustedHttpBackendHost: backend
       PaperTrading__OperatorUsername: ${PAPER_TRADING_OPERATOR_USERNAME:-}
       PaperTrading__OperatorPasswordHash: ${PAPER_TRADING_OPERATOR_PASSWORD_HASH:-}
       PaperTrading__BackendOperatorToken: ${PAPER_TRADING_OPERATOR_TOKEN:-}

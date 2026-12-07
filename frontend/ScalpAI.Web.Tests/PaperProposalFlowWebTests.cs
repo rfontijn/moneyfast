@@ -256,6 +256,51 @@ public sealed class PaperProposalFlowWebTests
         Assert.Equal(proposalId, backend.CreatedProposalId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaperPauseShowsFixedMessageWithoutRetryAction(bool approve)
+    {
+        using var backend = new PaperFlowHandler(pausedMutation: approve ? "approve" : "create");
+        await using var factory = CreateFactory(backend);
+        using var client = CreateHttpsClient(factory);
+
+        HttpResponseMessage response;
+        if (approve)
+        {
+            var id = await CreatePendingProposalAsync(client);
+            var confirmUrl = $"/paper/proposals/{id:D}/confirm";
+            using var page = await client.GetAsync(confirmUrl);
+            response = await client.PostAsync(confirmUrl + "?handler=Approve", new FormUrlEncodedContent(
+                new Dictionary<string, string>
+                {
+                    ["__RequestVerificationToken"] =
+                        ExtractAntiforgeryToken(await page.Content.ReadAsStringAsync()),
+                }));
+        }
+        else
+        {
+            await LoginAsync(client);
+            using var redirect = await client.GetAsync(PrepareUrl());
+            var uri = new Uri(client.BaseAddress!, redirect.Headers.Location!);
+            var id = Guid.Parse(QueryHelpers.ParseQuery(uri.Query)["proposal_id"].ToString());
+            using var page = await client.GetAsync(uri);
+            response = await client.PostAsync(uri, PrepareForm(await page.Content.ReadAsStringAsync(), id));
+        }
+
+        using (response)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Contains("Paper trading is paused by the operator; nothing was created or approved",
+                html, StringComparison.Ordinal);
+            Assert.DoesNotContain(approve ? "Approve paper trade" : "Create paper proposal",
+                html, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(approve ? new[] { "create", "approve" } : new[] { "create" }, backend.PaperMutations);
+    }
+
     private static string PrepareUrl() => QueryHelpers.AddQueryString("/paper/prepare", new Dictionary<string, string?>
     {
         ["instrument_id"] = InstrumentId,
@@ -351,7 +396,8 @@ public sealed class PaperProposalFlowWebTests
         string signalMode = "signal",
         int createFailuresBeforeSave = 0,
         bool rejectApproval = false,
-        int approveFailuresUnavailable = 0) : HttpMessageHandler
+        int approveFailuresUnavailable = 0,
+        string? pausedMutation = null) : HttpMessageHandler
     {
         public List<string> PaperMutations { get; } = [];
         public List<Guid> CreateIntentIds { get; } = [];
@@ -387,6 +433,11 @@ public sealed class PaperProposalFlowWebTests
                 CreateIntentIds.Add(proposalId);
                 CreateBodies.Add(body);
                 PaperMutations.Add("create");
+                if (pausedMutation == "create")
+                {
+                    return Json(HttpStatusCode.Conflict, """{"detail":{"code":"paper_trading_paused"}}""");
+                }
+
                 if (_createFailuresBeforeSave > 0)
                 {
                     _createFailuresBeforeSave--;
@@ -420,6 +471,11 @@ public sealed class PaperProposalFlowWebTests
                         }
 
                         PaperMutations.Add("approve");
+                        if (pausedMutation == "approve")
+                        {
+                            return Json(HttpStatusCode.Conflict, """{"detail":{"code":"paper_trading_paused"}}""");
+                        }
+
                         if (_approveFailuresUnavailable > 0)
                         {
                             _approveFailuresUnavailable--;

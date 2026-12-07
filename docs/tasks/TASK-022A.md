@@ -1,7 +1,6 @@
 # TASK-022A — Runtime-bediening van backendonderdelen
 
-Status: implementatie in uitvoering. De onafhankelijke review, diffakkoord en
-verificatie zijn aparte stappen.
+Status: afgerond en gecommit.
 
 ## Doel en grenzen
 

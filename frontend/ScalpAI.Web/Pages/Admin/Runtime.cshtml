@@ -1,0 +1,75 @@
+@page "/admin/runtime"
+@model ScalpAI.Web.Pages.Admin.RuntimeModel
+@using System.Globalization
+@using ScalpAI.Web.Models
+@using ScalpAI.Web.Pages.Admin
+@{
+    ViewData["Title"] = "Runtime administration";
+    var status = Model.Status;
+}
+
+<main>
+    <h1>Runtime administration</h1>
+    <p><a asp-page="/Admin/Runtime">Refresh</a></p>
+
+    @if (Model.ActionMessage is not null)
+    {
+        <p role="status">@Model.ActionMessage</p>
+    }
+    @if (Model.ConflictState is { } current)
+    {
+        <p>
+            Current state reported with the conflict for @RuntimeModel.DisplayName(current.Id):
+            desired @RuntimeModel.OnOff(current.Desired), actual @current.Actual, version @current.Version.
+        </p>
+    }
+    @if (Model.LoadMessage is not null)
+    {
+        <p role="alert">@Model.LoadMessage</p>
+    }
+    @if (status is not null)
+    {
+        @if (!status.DesiredStateAvailable)
+        {
+            <p role="alert">The desired runtime state is unavailable. Changes cannot be made right now.</p>
+        }
+
+        @foreach (var component in status.Components)
+        {
+            <section>
+                <h2>@RuntimeModel.DisplayName(component.Id)</h2>
+                <table aria-label="@RuntimeModel.DisplayName(component.Id)">
+                    <tbody>
+                        <tr><th scope="row">Allowed</th><td>@(component.Allowed ? "Yes" : "Disabled in configuration")</td></tr>
+                        <tr><th scope="row">Desired</th><td>@RuntimeModel.OnOff(component.Desired)</td></tr>
+                        <tr><th scope="row">Actual</th><td>@component.Actual</td></tr>
+                        <tr><th scope="row">Error code</th><td>@(component.ErrorCode ?? "None")</td></tr>
+                        <tr><th scope="row">Requires</th><td>@RuntimeModel.ComponentList(component.Requires)</td></tr>
+                        <tr><th scope="row">Required by</th><td>@RuntimeModel.ComponentList(component.RequiredBy)</td></tr>
+                        <tr><th scope="row">Last changed (UTC)</th><td>@Utc(component.UpdatedAt)</td></tr>
+                        <tr><th scope="row">Changed by</th><td>@(component.UpdatedBy ?? "—")</td></tr>
+                    </tbody>
+                </table>
+
+                @if (component.Id == RuntimeComponentIds.PaperTrading)
+                {
+                    <p>Pausing paper trading blocks new proposals and approvals. Viewing and cancelling remain available.</p>
+                }
+                @if (component.Allowed && Model.CanChange)
+                {
+                    <form method="post" asp-page="/Admin/Runtime" asp-antiforgery="true">
+                        <input type="hidden" name="component_id" value="@component.Id" />
+                        <input type="hidden" name="enabled" value="@(component.Desired ? "false" : "true")" />
+                        <input type="hidden" name="expected_version" value="@component.Version.ToString(CultureInfo.InvariantCulture)" />
+                        <button type="submit">@(component.Desired ? "Disable" : "Enable") @RuntimeModel.DisplayName(component.Id)</button>
+                    </form>
+                }
+            </section>
+        }
+    }
+</main>
+
+@functions {
+    private static string Utc(DateTimeOffset? value) =>
+        value?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff 'UTC'", CultureInfo.InvariantCulture) ?? "—";
+}

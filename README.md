@@ -590,13 +590,13 @@ does not automatically execute stops or targets, read a clock, or verify caller-
 price data. These are paper calculations, not proof of liquidity or an actual execution.
 See [docs/tasks/TASK-017D.md](docs/tasks/TASK-017D.md).
 
-### Runtime-bediening (TASK-022A)
+### Runtime-bediening (TASK-022A en TASK-022B)
 
 De backendbeheer-API is standaard uitgeschakeld. Zet `ADMIN_API_ENABLED=true`
 en configureer een afzonderlijk `ADMIN_API_TOKEN` (43-256 URL-veilige tekens).
 Het token wordt constant-time vergeleken, hoort alleen op vertrouwde servers en
 wordt niet naar de browser gestuurd. Compose geeft beide instellingen door aan
-de backend; er is geen Blazor-bedieningspagina in deze taak.
+de backend.
 
 `GET /api/v1/admin/runtime` geeft per onderdeel de env-grens (`allowed`), de
 opgeslagen runtimewens (`desired`) en de werkelijke processtatus (`actual`).
@@ -624,8 +624,25 @@ Nieuwe backendinstellingen:
 | `ADMIN_API_TOKEN` | leeg | Afzonderlijk geheim server-to-server bearer-token; vereist als de API aan staat |
 
 Zie [docs/tasks/TASK-022A.md](docs/tasks/TASK-022A.md) voor de component-ID's,
-afhankelijkheden, foutcodes en precieze API-contracten. TASK-022B voegt later
-de Blazor-bedieningspagina toe.
+afhankelijkheden, foutcodes en precieze API-contracten.
+
+De beheerpagina staat standaard uit. Zet voor Compose ook
+`PAPER_TRADING_UI_ENABLED=true` en `RUNTIME_ADMIN_UI_ENABLED=true`. Compose zet
+de laatste vlag om in `RuntimeAdmin__Enabled` en geeft `ADMIN_API_TOKEN` aan de
+frontendserver door als `RuntimeAdmin__BackendToken`. Gebruik een afzonderlijk
+token, verschillend van de paper-operator- en realtime-tokens.
+
+Omdat het beheertoken naar `Backend__BaseUrl` gaat, start de frontend met
+ingeschakelde beheerpagina alleen met een HTTPS-backend-URL. Plain HTTP mag
+alleen naar loopback of naar exact `RuntimeAdmin__TrustedHttpBackendHost`, een
+hostnaam van één label zonder punten. Compose zet die op de interne service
+`backend`.
+
+Log via HTTPS in op `/paper/login` en open **Admin** op `/admin/runtime`. De
+pagina toont per onderdeel de gewenste en actuele stand; de backend beslist
+of een wijziging mag. **Refresh** leest de standen opnieuw. Herhaal een actie
+bij een onzekere uitkomst niet voordat je de stand hebt ververst. Zie
+[docs/tasks/TASK-022B.md](docs/tasks/TASK-022B.md) voor configuratie en gedrag.
 
 ### Operator paper API (TASK-017C)
 

@@ -14,12 +14,20 @@ using ScalpAI.Web.Realtime;
 using ScalpAI.Web.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+var runtimeAdminSection = builder.Configuration.GetSection(RuntimeAdminOptions.SectionName);
+var runtimeAdminEnabled = runtimeAdminSection.GetValue<bool>(nameof(RuntimeAdminOptions.Enabled));
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddRazorPages(options =>
 {
     options.Conventions.AuthorizeFolder("/Paper", "PaperOperator");
+    options.Conventions.AuthorizeFolder("/Admin", "PaperOperator");
+    if (!runtimeAdminEnabled)
+    {
+        options.Conventions.AddFolderRouteModelConvention("/Admin", model => model.Selectors.Clear());
+    }
+
     options.Conventions.AllowAnonymousToPage("/Paper/Login");
     options.Conventions.ConfigureFilter(new AutoValidateAntiforgeryTokenAttribute());
 });
@@ -45,6 +53,19 @@ builder.Services.AddOptions<PaperTradingOptions>()
             PaperTradingOptions.HasSafeBackendBaseUrl(
                 options, builder.Configuration.GetSection(BackendOptions.SectionName).Get<BackendOptions>()?.BaseUrl),
         "PaperTrading requires an operator username, password hash, URL-safe backend token and safe HTTP(S) backend URL when enabled.")
+    .ValidateOnStart();
+
+builder.Services.AddOptions<RuntimeAdminOptions>()
+    .Bind(runtimeAdminSection)
+    .Validate(options => RuntimeAdminOptions.HasValidConfiguration(
+            options,
+            builder.Configuration.GetValue<bool>("PaperTrading:Enabled"),
+            builder.Configuration["PaperTrading:BackendOperatorToken"],
+            builder.Configuration["BackendEvents:Token"]),
+        "RuntimeAdmin requires enabled PaperTrading and a separate 43-256 character URL-safe backend token.")
+    .Validate(options => RuntimeAdminOptions.HasSecureBackendTransport(
+            options, builder.Configuration.GetSection(BackendOptions.SectionName).Get<BackendOptions>()?.BaseUrl),
+        "RuntimeAdmin requires an HTTPS Backend:BaseUrl; plain HTTP is only allowed to a loopback host or to RuntimeAdmin:TrustedHttpBackendHost, a single-label internal host name.")
     .ValidateOnStart();
 
 builder.Services.AddOptions<ReverseProxyOptions>()
@@ -121,8 +142,7 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.Name = "__Host-ScalpAI.Antiforgery";
     options.Cookie.Path = "/";
     options.Cookie.HttpOnly = true;
-    // Antiforgery is shared with Blazor pages that may be served over plain HTTP; /paper is
-    // HTTPS-only (rejected below otherwise), so paper forms always receive a Secure cookie.
+    // Blazor may be served over HTTP; the HTTPS-only operator forms receive a Secure cookie.
     options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     options.Cookie.SameSite = SameSiteMode.Lax;
 });
@@ -150,6 +170,23 @@ if (builder.Configuration.GetValue<bool>("PaperTrading:Enabled"))
         client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
         client.Timeout = TimeSpan.FromSeconds(backend.TimeoutSeconds);
     }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+}
+
+if (runtimeAdminEnabled)
+{
+    builder.Services.AddHttpClient<RuntimeAdminApiClient>((services, client) =>
+    {
+        var backend = services.GetRequiredService<IOptions<BackendOptions>>().Value;
+        var baseUrl = backend.BaseUrl!.ToString();
+        client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+        client.Timeout = TimeSpan.FromSeconds(backend.TimeoutSeconds);
+    })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        })
+        .RemoveAllLoggers();
 }
 
 builder.Services.AddSignalR();
@@ -185,9 +222,19 @@ if (forwardedHeadersEnabled)
 
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase))
+    var path = context.Request.Path;
+    var isAdmin = path.StartsWithSegments("/admin", StringComparison.OrdinalIgnoreCase);
+    if (isAdmin || path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase))
     {
         context.Response.Headers["Cache-Control"] = "no-store";
+    }
+
+    if (isAdmin && (!runtimeAdminEnabled || !context.Request.IsHttps))
+    {
+        context.Response.StatusCode = runtimeAdminEnabled
+            ? StatusCodes.Status400BadRequest
+            : StatusCodes.Status404NotFound;
+        return;
     }
 
     await next();
@@ -200,7 +247,8 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseWhen(
-    context => !context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase),
+    context => !context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase) &&
+        !context.Request.Path.StartsWithSegments("/admin", StringComparison.OrdinalIgnoreCase),
     branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
 app.Use(async (context, next) =>

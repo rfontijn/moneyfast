@@ -44,8 +44,9 @@ public sealed class ConfirmModel(PaperTradingApiClient paperApi) : PageModel
             return RedirectToPage("/Paper/Details", new { id = Id });
         }
 
-        Message = PaperPageSupport.Describe(result.Error!);
-        if (result.Error!.IsUncertain)
+        var error = result.Error!;
+        Message = PaperPageSupport.Describe(error);
+        if (error.IsUncertain)
         {
             var readback = await paperApi.GetProposalAsync(Id, HttpContext.RequestAborted);
             if (readback.IsSuccess)
@@ -61,7 +62,7 @@ public sealed class ConfirmModel(PaperTradingApiClient paperApi) : PageModel
             }
         }
 
-        CanApprove = PaperPageSupport.IsPending(Proposal);
+        CanApprove = !PaperPageSupport.IsPaused(error) && PaperPageSupport.IsPending(Proposal);
         return Page();
     }
 

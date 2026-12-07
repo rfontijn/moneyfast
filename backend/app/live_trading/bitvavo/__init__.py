@@ -1,5 +1,6 @@
-"""Read-only Bitvavo adapter for live order reconciliation (Get order only)."""
+"""Read-only Bitvavo adapters for live order reconciliation."""
 
+from app.live_trading.bitvavo.account_stream import BitvavoAccountStream
 from app.live_trading.bitvavo.client import BitvavoOrderReader
 
-__all__ = ["BitvavoOrderReader"]
+__all__ = ["BitvavoAccountStream", "BitvavoOrderReader"]

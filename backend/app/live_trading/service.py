@@ -1,0 +1,631 @@
+"""Transactional live ledger. No exchange calls or execution hooks."""
+
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import Decimal, localcontext
+from uuid import UUID, uuid4
+
+from pydantic import TypeAdapter
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.domain.market.values import UtcDatetime
+from app.infrastructure.persistence.live_records import (
+    LiveApprovalRecord,
+    LiveIncidentRecord,
+    LiveOrderRecord,
+    LivePolicyRecord,
+    LivePositionRecord,
+    LiveReservationRecord,
+    LiveStateRecord,
+)
+from app.infrastructure.persistence.live_repository import LiveRepository
+from app.live_trading.models import (
+    EntryOrderSpec,
+    ExchangeStatus,
+    FillSource,
+    IncidentType,
+    LiveAllocationPolicy,
+    LiveApproval,
+    LiveFill,
+    LiveOrder,
+    LivePosition,
+    LiveTradingState,
+    OrderRole,
+    OrderSnapshot,
+    OrderStatus,
+    PositionStatus,
+    Reason,
+    ReconciliationIncident,
+    ReservationStatus,
+    TradingStatus,
+)
+from app.live_trading.rules import (
+    ZERO,
+    accounting_context,
+    allocated_quote,
+    available_quote,
+    can_submit_entry,
+    max_entry_cost,
+    order_totals_match,
+    protection_matches,
+    reconcile_fill,
+    reported_quote_fee_covered,
+)
+
+_UTC: TypeAdapter[datetime] = TypeAdapter(UtcDatetime)
+_REASON: TypeAdapter[str] = TypeAdapter(Reason)
+_TERMINAL = {OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.EXPIRED}
+_TERMINAL_EXCHANGE = {ExchangeStatus.FILLED, ExchangeStatus.CANCELED, ExchangeStatus.EXPIRED}
+_OPEN_STOP = {OrderStatus.OPEN, OrderStatus.PARTIALLY_FILLED}
+_EXCHANGE_STATUS = {
+    ExchangeStatus.NEW: OrderStatus.OPEN,
+    ExchangeStatus.AWAITING_TRIGGER: OrderStatus.OPEN,
+    ExchangeStatus.PARTIALLY_FILLED: OrderStatus.PARTIALLY_FILLED,
+    ExchangeStatus.FILLED: OrderStatus.FILLED,
+    ExchangeStatus.CANCELED: OrderStatus.CANCELED,
+    ExchangeStatus.EXPIRED: OrderStatus.EXPIRED,
+}
+_INCIDENT_TEXT = {
+    IncidentType.UNKNOWN_SUBMIT: "Order submission outcome is unknown.",
+    IncidentType.ORDER_CONFLICT: "Order identity or status conflicts with the ledger.",
+    IncidentType.FILL_CONFLICT: "REST fill conflicts with an existing fill.",
+    IncidentType.FEE_CURRENCY: "Fill fee currency is not supported.",
+    IncidentType.ORDER_TOTALS: "Order totals do not match the REST fill ledger.",
+    IncidentType.ENTRY_TERMS: "The entry filled outside the approved terms.",
+    IncidentType.POSITION_BALANCE: "Fills do not reconcile to a valid position balance.",
+    IncidentType.PROTECTION: "The position does not have exactly one matching open stop.",
+    IncidentType.ALLOCATION: "Reconciled allocation exceeds its approved budget.",
+}
+
+
+class LiveLedgerError(ValueError):
+    """The requested ledger operation violates an invariant."""
+
+
+class LiveTradingLedger:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._sessions = sessions
+        self._clock = clock
+
+    def _now(self, now: datetime) -> datetime:
+        """Return the later of the caller's time and the clock. Call under the ledger lock."""
+        return max(now, _UTC.validate_python(self._clock(), strict=True))
+
+    @asynccontextmanager
+    async def _transaction(
+        self,
+    ) -> AsyncIterator[tuple[LiveRepository, LiveStateRecord, LivePolicyRecord | None]]:
+        async with self._sessions() as session, session.begin():
+            repo = LiveRepository(session)
+            state = await repo.lock_state()
+            policy = await repo.lock_policy()
+            yield repo, state, policy
+
+    async def set_allocation_policy(self, policy: LiveAllocationPolicy) -> None:
+        async with self._transaction() as (repo, state, current):
+            if state.status != TradingStatus.DISABLED:
+                raise LiveLedgerError("disable live administration before changing the cap")
+            positions, reservations = await repo.allocation()
+            if available_quote(policy, positions, reservations) < ZERO:
+                raise LiveLedgerError("cap is below existing allocation")
+            if current is None:
+                repo.session.add(LivePolicyRecord(id=1, **policy.model_dump()))
+            else:
+                current.cap_quote = policy.cap_quote
+
+    async def set_state(self, status: TradingStatus) -> LiveTradingState:
+        if status not in {TradingStatus.ARMED, TradingStatus.DISABLED}:
+            raise LiveLedgerError("only armed or disabled may be requested")
+        async with self._transaction() as (repo, state, policy):
+            incidents = await repo.open_incidents()
+            if status == TradingStatus.ARMED:
+                if incidents or policy is None:
+                    raise LiveLedgerError(
+                        "arming requires an allocation policy and no open incidents"
+                    )
+                positions, reservations = await repo.allocation()
+                if (
+                    any(p.status == PositionStatus.NEEDS_REVIEW for p in positions)
+                    or any(r.status == ReservationStatus.HELD for r in reservations)
+                    or available_quote(
+                        LiveAllocationPolicy(cap_quote=policy.cap_quote), positions, reservations
+                    )
+                    < ZERO
+                ):
+                    raise LiveLedgerError("arming requires reconciled positions and allocation")
+            state.status = TradingStatus.BLOCKED if incidents else status
+            state.block_reasons = sorted({incident.kind for incident in incidents})
+            return self._state(state)
+
+    async def reserve_entry(
+        self, approval: LiveApproval, order_spec: EntryOrderSpec, now: datetime
+    ) -> LiveOrder:
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, policy):
+            # Judge the approval at the time the lock is held, not when the call started.
+            now = self._now(now)
+            if policy is None:
+                raise LiveLedgerError("live allocation policy is missing")
+            if await repo.approval(approval.proposal_hash) is not None:
+                raise LiveLedgerError("approval has already been used")
+            if await repo.identity_taken(order_spec.id, order_spec.client_order_id):
+                raise LiveLedgerError("live order identity has already been used")
+            positions, reservations = await repo.allocation()
+            if not can_submit_entry(
+                self._state(state),
+                LiveAllocationPolicy(cap_quote=policy.cap_quote),
+                await repo.open_incidents(),
+                approval,
+                now,
+                spec=order_spec,
+                allocated=allocated_quote(positions, reservations),
+            ):
+                raise LiveLedgerError("entry is not permitted by state, approval or allocation")
+            order = LiveOrder(
+                id=order_spec.id,
+                client_order_id=order_spec.client_order_id,
+                market=order_spec.market,
+                role=OrderRole.ENTRY,
+                side="buy",
+                order_type="limit",
+                time_in_force="FOK",
+                amount=order_spec.amount,
+                limit_price=order_spec.limit_price,
+                approval_hash=approval.proposal_hash,
+                status=OrderStatus.PREPARED,
+                created_at=now,
+                updated_at=now,
+            )
+            repo.session.add(LiveApprovalRecord(**approval.model_dump()))
+            await repo.session.flush()
+            repo.session.add(LiveOrderRecord(**order.model_dump()))
+            await repo.session.flush()
+            maximum = max_entry_cost(order_spec)
+            repo.session.add(
+                LiveReservationRecord(
+                    entry_id=order.id,
+                    maximum_quote=maximum,
+                    reserved_quote=maximum,
+                    max_taker_fee_rate=order_spec.max_taker_fee_rate,
+                    status=ReservationStatus.ACTIVE,
+                )
+            )
+            return order
+
+    async def register_protective_stop(self, order: LiveOrder, now: datetime) -> None:
+        """Record local protective order identity, without sending an order."""
+        now = _UTC.validate_python(now, strict=True)
+        if (
+            order.role != OrderRole.PROTECTIVE_STOP
+            or order.entry_id is None
+            or order.status != OrderStatus.PREPARED
+            or order.exchange_order_id is not None
+            or order.exchange_status is not None
+            or order.totals_pending
+            or not order.created_at <= order.updated_at <= now
+        ):
+            raise LiveLedgerError("expected a prepared protective stop without exchange state")
+        async with self._transaction() as (repo, _, _):
+            entry = await self._entry(repo, order.entry_id)
+            stops = await repo.lock_stops(entry.id)
+            position = await repo.session.get(LivePositionRecord, entry.id, with_for_update=True)
+            approval = await repo.approval(entry.approval_hash or "")
+            if (
+                entry.status != OrderStatus.FILLED
+                or entry.totals_pending
+                or entry.market != order.market
+                or position is None
+                or position.net_base != order.amount
+                or not all(fill.settled for fill in await repo.fills(entry))
+                or approval is None
+                or approval.stop_trigger != order.trigger_price
+                or approval.trigger_reference != order.trigger_reference
+                or stops
+            ):
+                raise LiveLedgerError("stop does not match a fully filled entry or already exists")
+            if await repo.identity_taken(order.id, order.client_order_id):
+                raise LiveLedgerError("live order identity has already been used")
+            repo.session.add(LiveOrderRecord(**order.model_dump()))
+
+    async def mark_submitting(self, order_id: UUID, now: datetime) -> None:
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, _):
+            # Judge the approval at the time the lock is held, not when the call started.
+            now = self._now(now)
+            entry, order = await self._order(repo, order_id)
+            if order.status != OrderStatus.PREPARED or now < order.updated_at:
+                raise LiveLedgerError("only a prepared order may be marked submitting")
+            if order.id == entry.id:
+                approval = await repo.approval(entry.approval_hash or "")
+                if (
+                    state.status != TradingStatus.ARMED
+                    or await repo.open_incidents()
+                    or approval is None
+                    or not approval.approved_at <= now < approval.expires_at
+                ):
+                    raise LiveLedgerError("live state or approval no longer permits submission")
+            else:
+                position = await repo.session.get(
+                    LivePositionRecord, entry.id, with_for_update=True
+                )
+                if (
+                    entry.status != OrderStatus.FILLED
+                    or entry.totals_pending
+                    or position is None
+                    or position.net_base != order.amount
+                ):
+                    raise LiveLedgerError("protective stop no longer matches the entry position")
+            order.status = OrderStatus.SUBMITTING
+            order.updated_at = now
+
+    async def mark_unknown(self, order_id: UUID, now: datetime) -> None:
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, policy):
+            entry, order = await self._order(repo, order_id)
+            if order.status == OrderStatus.UNKNOWN:
+                return
+            if order.status != OrderStatus.SUBMITTING or now < order.updated_at:
+                raise LiveLedgerError("only a submitting order can become unknown")
+            order.status = OrderStatus.UNKNOWN
+            order.updated_at = now
+            await self._flag(repo, state, IncidentType.UNKNOWN_SUBMIT, now, order_id=order.id)
+            await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def release_expired_entry(self, order_id: UUID, now: datetime) -> None:
+        """Release only a never-submitted entry whose approval has expired."""
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, policy):
+            entry = await self._entry(repo, order_id)
+            approval = await repo.approval(entry.approval_hash or "")
+            if (
+                entry.status != OrderStatus.PREPARED
+                or entry.exchange_order_id is not None
+                or entry.exchange_status is not None
+                or entry.totals_pending
+                or approval is None
+                or now < approval.expires_at
+                or now < entry.updated_at
+            ):
+                raise LiveLedgerError("only an expired, never-submitted entry may be released")
+            entry.status = OrderStatus.EXPIRED
+            entry.updated_at = now
+            await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def apply_order_snapshot(self, snapshot: OrderSnapshot) -> None:
+        async with self._transaction() as (repo, state, policy):
+            entry, order = await self._order(repo, snapshot.order_id)
+            now = snapshot.observed_at
+            if now < order.updated_at:
+                return
+            existing = await repo.find_order(snapshot.market, snapshot.exchange_order_id)
+            target = _EXCHANGE_STATUS[snapshot.status]
+            if (
+                snapshot.market != order.market
+                or snapshot.client_order_id != order.client_order_id
+                or order.exchange_order_id not in {None, snapshot.exchange_order_id}
+                or (existing is not None and existing.id != order.id)
+                or (order.status in _TERMINAL and order.status != target)
+                or (order.status == OrderStatus.PARTIALLY_FILLED and target == OrderStatus.OPEN)
+                # Only a submitted order may gain its first exchange identity. This rejects
+                # never-submitted orders, including entries expired and released locally.
+                or (
+                    order.exchange_order_id is None
+                    and order.status not in {OrderStatus.SUBMITTING, OrderStatus.UNKNOWN}
+                )
+                or (
+                    order.role == OrderRole.ENTRY
+                    and snapshot.status == ExchangeStatus.AWAITING_TRIGGER
+                )
+            ):
+                # Only matching identity can invalidate this order's prior confirmation.
+                # Keep the last accepted status until a consistent snapshot resolves it.
+                if (
+                    snapshot.market == order.market
+                    and snapshot.client_order_id == order.client_order_id
+                    and order.exchange_order_id == snapshot.exchange_order_id
+                ):
+                    order.totals_pending = True
+                    order.updated_at = now
+                    await self._reconcile_position(repo, state, policy, entry, now)
+                await self._flag(repo, state, IncidentType.ORDER_CONFLICT, now, order_id=order.id)
+                return
+
+            # Persist identity even when fills have not yet arrived. Do not release funds on
+            # terminal status until the REST fill ledger agrees with the provider totals.
+            order.exchange_order_id = snapshot.exchange_order_id
+            order.exchange_status = snapshot.status
+            order.restatement_reason = snapshot.restatement_reason
+            order.updated_at = now
+            fills = await repo.fills(order)
+            consistent_status = (
+                (target != OrderStatus.FILLED or snapshot.filled_amount == order.amount)
+                and (
+                    target != OrderStatus.PARTIALLY_FILLED
+                    or ZERO < snapshot.filled_amount < order.amount
+                )
+                and (target != OrderStatus.OPEN or snapshot.filled_amount == ZERO)
+            )
+            reservation = await repo.session.get(LiveReservationRecord, entry.id)
+            if reservation is None:
+                raise LiveLedgerError("entry allocation records are incomplete")
+            totals_match = (
+                consistent_status
+                and snapshot.filled_amount <= order.amount
+                and order_totals_match(order.amount, fills, snapshot)
+                # A reported EUR fee above the booked fees and remaining buffer would
+                # under-allocate the budget if it were accepted.
+                and reported_quote_fee_covered(fills, snapshot, reservation.max_taker_fee_rate)
+            )
+            order.totals_pending = not totals_match
+            if not totals_match:
+                await self._flag(repo, state, IncidentType.ORDER_TOTALS, now, order_id=order.id)
+            else:
+                order.status = target
+            await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def record_fill(self, fill: LiveFill, now: datetime) -> None:
+        now = _UTC.validate_python(now, strict=True)
+        if fill.source == FillSource.WS_FILL:
+            return
+        async with self._transaction() as (repo, state, policy):
+            # Take the processing time under the ledger lock. A snapshot observed while this
+            # transaction waited for the lock must not certify the totals booked here.
+            now = self._now(now)
+            found = await repo.find_order(fill.market, fill.exchange_order_id)
+            if found is None:
+                raise LiveLedgerError("fill does not belong to a known ScalpAI order")
+            entry, order = await self._order(repo, found.id)
+            prior = next((f for f in await repo.fills(order) if f.fill_id == fill.fill_id), None)
+            decision = reconcile_fill(prior, fill)
+            if decision.incident is not None:
+                # Keep the original booking, but no longer treat the order totals as
+                # reconciled. This holds the allocation until a consistent snapshot follows.
+                order.totals_pending = True
+                order.updated_at = max(order.updated_at, now)
+                await self._flag(
+                    repo, state, decision.incident, now, order_id=order.id, fill_id=fill.fill_id
+                )
+                await self._reconcile_position(repo, state, policy, entry, now)
+            if decision.write is not None:
+                # A previous terminal snapshot cannot certify totals after a new fill
+                # or a fee settlement. Require fresh REST totals before releasing funds;
+                # a snapshot observed before this fill was processed cannot certify them.
+                # This also applies when only the exchange already reported a terminal status.
+                terminal = order.status in _TERMINAL or order.exchange_status in _TERMINAL_EXCHANGE
+                await repo.save_fill(decision.write)
+                await repo.session.flush()
+                if terminal:
+                    order.totals_pending = True
+                    # Read the clock after the fill is written, still under the lock, so a
+                    # snapshot observed before the booking completed cannot certify it.
+                    order.updated_at = max(order.updated_at, self._now(now))
+                await self._reconcile_position(repo, state, policy, entry, now)
+
+    async def open_incident(self, incident: ReconciliationIncident) -> ReconciliationIncident:
+        if incident.resolved_at is not None or incident.resolution_reason is not None:
+            raise LiveLedgerError("cannot open an already resolved incident")
+        async with self._transaction() as (repo, state, _):
+            if incident.order_id is not None:
+                await self._order(repo, incident.order_id)
+            if await repo.session.get(LiveIncidentRecord, incident.id) is not None:
+                raise LiveLedgerError("incident ID has already been used")
+            repo.session.add(LiveIncidentRecord(**incident.model_dump()))
+            self._block(state, incident.kind)
+            return incident
+
+    async def resolve_incident(self, incident_id: UUID, reason: str, now: datetime) -> None:
+        reason = _REASON.validate_python(reason, strict=True)
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, _):
+            incident = await repo.session.get(LiveIncidentRecord, incident_id, with_for_update=True)
+            if incident is None or incident.resolved_at is not None or now < incident.opened_at:
+                raise LiveLedgerError("expected an open incident and a valid resolution time")
+            incident.resolved_at = now
+            incident.resolution_reason = reason
+            await repo.session.flush()
+            state.block_reasons = sorted({item.kind for item in await repo.open_incidents()})
+            # Resolution never implicitly enables trading.
+
+    @staticmethod
+    def _state(row: LiveStateRecord) -> LiveTradingState:
+        return LiveTradingState(
+            status=TradingStatus(row.status),
+            block_reasons=tuple(IncidentType(reason) for reason in row.block_reasons),
+        )
+
+    @staticmethod
+    async def _entry(repo: LiveRepository, entry_id: UUID) -> LiveOrderRecord:
+        entry = await repo.lock_order(entry_id)
+        if entry is None or entry.role != OrderRole.ENTRY:
+            raise LiveLedgerError("entry order not found")
+        return entry
+
+    async def _order(
+        self, repo: LiveRepository, order_id: UUID
+    ) -> tuple[LiveOrderRecord, LiveOrderRecord]:
+        found = await repo.session.get(LiveOrderRecord, order_id)
+        if found is None:
+            raise LiveLedgerError("live order not found")
+        entry = await self._entry(repo, found.entry_id if found.entry_id is not None else found.id)
+        if entry.id == order_id:
+            return entry, entry
+        order = await repo.lock_order(order_id)
+        if order is None:
+            raise LiveLedgerError("live order not found")
+        return entry, order
+
+    @staticmethod
+    def _block(state: LiveStateRecord, kind: IncidentType) -> None:
+        state.status = TradingStatus.BLOCKED
+        state.block_reasons = sorted({*state.block_reasons, kind})
+
+    async def _flag(
+        self,
+        repo: LiveRepository,
+        state: LiveStateRecord,
+        kind: IncidentType,
+        now: datetime,
+        *,
+        order_id: UUID,
+        fill_id: str | None = None,
+    ) -> None:
+        self._block(state, kind)
+        if any(
+            incident.kind == kind and incident.order_id == order_id and incident.fill_id == fill_id
+            for incident in await repo.open_incidents()
+        ):
+            return
+        repo.session.add(
+            LiveIncidentRecord(
+                id=uuid4(),
+                kind=kind,
+                severity="critical",
+                order_id=order_id,
+                fill_id=fill_id,
+                description=_INCIDENT_TEXT[kind],
+                opened_at=now,
+            )
+        )
+
+    async def _reconcile_position(
+        self,
+        repo: LiveRepository,
+        state: LiveStateRecord,
+        policy: LivePolicyRecord | None,
+        entry: LiveOrderRecord,
+        now: datetime,
+    ) -> None:
+        stops = await repo.lock_stops(entry.id)
+        await repo.session.get(LivePositionRecord, entry.id, with_for_update=True)
+        reservation = await repo.session.get(LiveReservationRecord, entry.id, with_for_update=True)
+        limit_price = entry.limit_price
+        if reservation is None or limit_price is None or policy is None:
+            raise LiveLedgerError("entry allocation records are incomplete")
+        entry_fills = await repo.fills(entry)
+        stop_fills = [(stop, await repo.fills(stop)) for stop in stops]
+        base = entry.market.removesuffix("-EUR")
+        issues: set[IncidentType] = set()
+        totals_pending = entry.totals_pending or any(stop.totals_pending for stop in stops)
+        for owner, fills in [(entry, entry_fills), *stop_fills]:
+            for fill in fills:
+                if fill.settled and fill.fee_currency not in {base, "EUR"}:
+                    issues.add(IncidentType.FEE_CURRENCY)
+                    await self._flag(
+                        repo,
+                        state,
+                        IncidentType.FEE_CURRENCY,
+                        now,
+                        order_id=owner.id,
+                        fill_id=fill.fill_id,
+                    )
+
+        with localcontext(accounting_context()):
+            filled = sum((fill.amount for fill in entry_fills), ZERO)
+            entry_quote = sum((fill.amount * fill.price for fill in entry_fills), ZERO)
+            quote_fees = _fees(entry_fills, "EUR")
+            cost = entry_quote + quote_fees
+            net = filled - _fees(entry_fills, base)
+            if filled > entry.amount or any(fill.price > limit_price for fill in entry_fills):
+                issues.add(IncidentType.ENTRY_TERMS)
+            if entry.status in _TERMINAL and ZERO < filled < entry.amount:
+                issues.add(IncidentType.ENTRY_TERMS)
+
+            remaining_stops = []
+            for stop, fills in stop_fills:
+                sold = sum((fill.amount for fill in fills), ZERO)
+                net -= sold + _fees(fills, base)
+                if sold > stop.amount:
+                    issues.add(IncidentType.POSITION_BALANCE)
+                if stop.status in _OPEN_STOP:
+                    remaining_stops.append(max(ZERO, stop.amount - sold))
+
+            all_fills = [*entry_fills, *(fill for _, fills in stop_fills for fill in fills)]
+            settled = all(fill.settled for fill in all_fills)
+            if (
+                net < ZERO
+                or (filled == ZERO and stop_fills)
+                or (filled > ZERO and net == ZERO and not stop_fills)
+            ):
+                issues.add(IncidentType.POSITION_BALANCE)
+            if (net > ZERO and not protection_matches(net, remaining_stops)) or (
+                net <= ZERO and remaining_stops
+            ):
+                issues.add(IncidentType.PROTECTION)
+
+            rate = reservation.max_taker_fee_rate
+            pending_fees = sum(
+                (fill.amount * fill.price * rate for fill in entry_fills if not fill.settled), ZERO
+            )
+            pending_fees += sum(
+                (
+                    fill.amount * fill.price * rate
+                    for _, fills in stop_fills
+                    for fill in fills
+                    if not fill.settled
+                ),
+                ZERO,
+            )
+            if quote_fees > entry_quote * rate or cost + pending_fees > reservation.maximum_quote:
+                issues.add(IncidentType.ALLOCATION)
+
+            closed = (
+                filled > ZERO
+                and net == ZERO
+                and settled
+                and not issues
+                and not totals_pending
+                and entry.status in _TERMINAL
+                and bool(stop_fills)
+                and all(stop.status in _TERMINAL for stop, _ in stop_fills)
+            )
+            # Keep the full entry cost until the exit is reconciled and settled. Sale proceeds
+            # never enter the cap calculation, including while the position is partially sold.
+            pending = pending_fees
+            if entry.status not in _TERMINAL:
+                pending = max(pending, reservation.maximum_quote - cost)
+            held = (
+                totals_pending
+                or entry.status == OrderStatus.UNKNOWN
+                or any(stop.status == OrderStatus.UNKNOWN for stop in stops)
+                or IncidentType.FEE_CURRENCY in issues
+            )
+            if held:
+                pending = max(pending, reservation.maximum_quote - (ZERO if closed else cost))
+            reservation.reserved_quote = pending
+            if held:
+                reservation.status = ReservationStatus.HELD
+            elif pending:
+                reservation.status = ReservationStatus.ACTIVE
+            else:
+                reservation.status = (
+                    ReservationStatus.CONVERTED if filled else ReservationStatus.RELEASED
+                )
+            if filled or any(fills for _, fills in stop_fills):
+                if issues or totals_pending:
+                    position_status = PositionStatus.NEEDS_REVIEW
+                else:
+                    position_status = PositionStatus.CLOSED if closed else PositionStatus.OPEN
+                await repo.save_position(
+                    LivePosition(
+                        entry_id=entry.id,
+                        net_base=net,
+                        cost_quote=cost,
+                        protected_base=sum(remaining_stops, ZERO),
+                        status=position_status,
+                    )
+                )
+
+        positions, reservations = await repo.allocation()
+        if allocated_quote(positions, reservations) > policy.cap_quote:
+            issues.add(IncidentType.ALLOCATION)
+        for issue in sorted(issues - {IncidentType.FEE_CURRENCY}):
+            await self._flag(repo, state, issue, now, order_id=entry.id)
+
+
+def _fees(fills: Sequence[LiveFill], currency: str) -> Decimal:
+    return sum((fill.fee or ZERO for fill in fills if fill.fee_currency == currency), ZERO)

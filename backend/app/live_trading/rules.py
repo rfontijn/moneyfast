@@ -1,0 +1,162 @@
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from decimal import ROUND_CEILING, Context, Decimal, Inexact, InvalidOperation, localcontext
+
+from app.domain.market.values import UtcDatetime
+from app.live_trading.models import (
+    AllocationReservation,
+    EntryOrderSpec,
+    FillSource,
+    IncidentType,
+    LiveAllocationPolicy,
+    LiveApproval,
+    LiveFill,
+    LivePosition,
+    LiveTradingState,
+    OrderSnapshot,
+    PositionStatus,
+    ReconciliationIncident,
+    ReservationStatus,
+    TradingStatus,
+)
+
+ZERO = Decimal(0)
+QUOTE_STEP = Decimal("0.01")
+
+
+def accounting_context() -> Context:
+    # Bounded inputs (38 digits, 18 decimals) leave ample headroom for exact products and sums.
+    return Context(prec=160, traps=[Inexact, InvalidOperation])
+
+
+def max_entry_cost(spec: EntryOrderSpec) -> Decimal:
+    with localcontext(accounting_context()) as ctx:
+        total = spec.amount * spec.limit_price * (1 + spec.max_taker_fee_rate)
+        ctx.traps[Inexact] = False
+        return total.quantize(QUOTE_STEP, rounding=ROUND_CEILING)
+
+
+def allocated_quote(
+    positions: Iterable[LivePosition], reservations: Iterable[AllocationReservation]
+) -> Decimal:
+    with localcontext(accounting_context()):
+        cost = sum((p.cost_quote for p in positions if p.status != PositionStatus.CLOSED), ZERO)
+        return cost + sum(
+            (
+                r.reserved_quote
+                for r in reservations
+                if r.status in {ReservationStatus.ACTIVE, ReservationStatus.HELD}
+            ),
+            ZERO,
+        )
+
+
+def available_quote(
+    policy: LiveAllocationPolicy,
+    positions: Iterable[LivePosition],
+    reservations: Iterable[AllocationReservation],
+) -> Decimal:
+    with localcontext(accounting_context()):
+        return policy.cap_quote - allocated_quote(positions, reservations)
+
+
+def can_submit_entry(
+    state: LiveTradingState,
+    policy: LiveAllocationPolicy,
+    open_incidents: Sequence[ReconciliationIncident],
+    approval: LiveApproval,
+    now: UtcDatetime,
+    *,
+    spec: EntryOrderSpec,
+    allocated: Decimal,
+) -> bool:
+    with localcontext(accounting_context()):
+        cost = max_entry_cost(spec)
+        return (
+            state.status == TradingStatus.ARMED
+            and not open_incidents
+            and approval.approved_at <= now < approval.expires_at
+            and spec.market == approval.market
+            and spec.amount == approval.amount
+            and approval.stop_trigger < spec.limit_price <= approval.max_limit_price
+            and cost <= approval.max_total_cost
+            and ZERO <= allocated <= policy.cap_quote - cost
+        )
+
+
+@dataclass(frozen=True)
+class FillDecision:
+    write: LiveFill | None = None
+    incident: IncidentType | None = None
+
+
+def reconcile_fill(existing: LiveFill | None, incoming: LiveFill) -> FillDecision:
+    if incoming.source == FillSource.WS_FILL:
+        return FillDecision()
+    if existing is None:
+        return FillDecision(write=incoming)
+    if (existing.market, existing.exchange_order_id, existing.fill_id) != (
+        incoming.market,
+        incoming.exchange_order_id,
+        incoming.fill_id,
+    ) or (existing.amount, existing.price, existing.taker, existing.executed_at) != (
+        incoming.amount,
+        incoming.price,
+        incoming.taker,
+        incoming.executed_at,
+    ):
+        return FillDecision(incident=IncidentType.FILL_CONFLICT)
+    if not incoming.settled:
+        return FillDecision()
+    if not existing.settled:
+        return FillDecision(
+            write=existing.model_copy(
+                update={"settled": True, "fee": incoming.fee, "fee_currency": incoming.fee_currency}
+            )
+        )
+    if (existing.fee, existing.fee_currency) != (incoming.fee, incoming.fee_currency):
+        return FillDecision(incident=IncidentType.FILL_CONFLICT)
+    return FillDecision()
+
+
+def order_totals_match(amount: Decimal, fills: Sequence[LiveFill], snapshot: OrderSnapshot) -> bool:
+    with localcontext(accounting_context()):
+        filled = sum((fill.amount for fill in fills), ZERO)
+        if filled != snapshot.filled_amount or amount - filled != snapshot.amount_remaining:
+            return False
+        fees = sum((fill.fee or ZERO for fill in fills), ZERO)
+        # A settled fill fixes its fee currency, also when the fee amount is zero.
+        currencies = {fill.fee_currency for fill in fills if fill.settled}
+        if currencies and currencies != {snapshot.fee_currency}:
+            return False
+        # A positive fee without a supported currency leaves the cost uncertain.
+        supported = {snapshot.market.removesuffix("-EUR"), "EUR"}
+        if (snapshot.fee_paid or ZERO) > ZERO and snapshot.fee_currency not in supported:
+            return False
+        if not all(fill.settled for fill in fills):
+            if snapshot.fee_paid is None:
+                return fees == ZERO
+            return snapshot.fee_paid >= fees
+        return (snapshot.fee_paid if fills else snapshot.fee_paid or ZERO) == fees
+
+
+def reported_quote_fee_covered(
+    fills: Sequence[LiveFill], snapshot: OrderSnapshot, max_taker_fee_rate: Decimal
+) -> bool:
+    """A reported EUR fee must fit in booked EUR fees plus the buffer of unsettled fills."""
+    if snapshot.fee_currency != "EUR" or snapshot.fee_paid is None:
+        return True
+    with localcontext(accounting_context()):
+        booked = sum(
+            (fill.fee or ZERO for fill in fills if fill.settled and fill.fee_currency == "EUR"),
+            ZERO,
+        )
+        buffer = sum(
+            (fill.amount * fill.price * max_taker_fee_rate for fill in fills if not fill.settled),
+            ZERO,
+        )
+        return snapshot.fee_paid <= booked + buffer
+
+
+def protection_matches(net_base: Decimal, remaining_amounts: Sequence[Decimal]) -> bool:
+    return net_base > ZERO and tuple(remaining_amounts) == (net_base,)

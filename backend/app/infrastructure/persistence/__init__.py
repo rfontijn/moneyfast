@@ -4,6 +4,7 @@ from app.infrastructure.persistence.backfill_records import CandleBackfillJobRec
 from app.infrastructure.persistence.backfill_repository import BackfillRepository
 from app.infrastructure.persistence.backtest_records import BacktestJobRecord
 from app.infrastructure.persistence.backtest_repository import BacktestRepository
+from app.infrastructure.persistence.live_records import LiveStateRecord
 from app.infrastructure.persistence.market_records import (
     InstrumentProviderMappingRecord,
     InstrumentRecord,
@@ -38,6 +39,7 @@ __all__ = [
     "InstrumentProviderMappingRecord",
     "InstrumentRecord",
     "InstrumentRepository",
+    "LiveStateRecord",
     "OHLCVCandleRecord",
     "PaperAccountRecord",
     "PaperPositionRecord",

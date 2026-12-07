@@ -1,5 +1,7 @@
 """SQLAlchemy persistence for market data, signals and paper trading."""
 
+from app.infrastructure.persistence.backfill_records import CandleBackfillJobRecord
+from app.infrastructure.persistence.backfill_repository import BackfillRepository
 from app.infrastructure.persistence.market_records import (
     InstrumentProviderMappingRecord,
     InstrumentRecord,
@@ -26,6 +28,8 @@ from app.infrastructure.persistence.signal_repository import SignalInsertResult,
 
 __all__ = [
     "CandleInsertResult",
+    "CandleBackfillJobRecord",
+    "BackfillRepository",
     "CandleRepository",
     "InstrumentProviderMappingRecord",
     "InstrumentRecord",

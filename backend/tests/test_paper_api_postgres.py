@@ -8,7 +8,15 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from test_paper_api import HEADERS, MAPPING, ROOT, create_body, harness, paper_settings
+from test_paper_api import (
+    HEADERS,
+    MAPPING,
+    ROOT,
+    RunningPaperGate,
+    create_body,
+    harness,
+    paper_settings,
+)
 from test_paper_trading_service import (
     INITIAL_CASH,
     OPENED,
@@ -81,6 +89,7 @@ async def test_api_creation_to_atomic_simulated_fill(
     )
     app = create_app(paper_settings(settings))
     app.state.paper_gateway = gateway
+    app.state.runtime_controller = RunningPaperGate()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver", headers=HEADERS
     ) as client:

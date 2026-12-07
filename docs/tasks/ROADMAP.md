@@ -39,7 +39,7 @@
 | TASK-025B | Live-domein en aparte live-administratie: allocatiebewaking (harde EUR-cap), fill-ledger, incidenten en blokkade; geen exchange | 016, 017 | Afgerond en gecommit |
 | TASK-025C1 | Bitvavo read-only orderreconciliatie via Get order; geen orderplaatsing | 025B | Afgerond en gecommit |
 | TASK-025C2 | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 | Afgerond en gecommit |
-| TASK-025C3 | Accountstream als trigger voor REST-hercontrole | 025C1 | In uitvoering |
+| TASK-025C3 | Accountstream als trigger voor REST-hercontrole | 025C1 | Afgerond en gecommit |
 | TASK-025D | Orderindiening achter verificatievlag: FOK-limit-entry en één stop-loss zonder codGroupId; geen automatische verkoop | 025B, 025C1, 025C2, 025C3 | Gepland |
 | TASK-025E | Live-API: voorstel, goedkeuring per trade, inschakelen en noodstop; LIVE standaard uit | 025D | Gepland |
 | TASK-025F | Blazor-operatorscherm voor live voorstellen, posities, incidenten en noodstop | 025E, 019 | Gepland |

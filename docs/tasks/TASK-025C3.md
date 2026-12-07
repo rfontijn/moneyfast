@@ -1,6 +1,6 @@
 # TASK-025C3 – Bitvavo-accountstream als trigger voor REST-hercontrole
 
-Status: in uitvoering.
+Status: afgerond en gecommit.
 
 Onderdeel van [TASK-025](./TASK-025.md). Bouwt voort op [TASK-025C1](./TASK-025C1.md) en
 [TASK-025C2](./TASK-025C2.md).

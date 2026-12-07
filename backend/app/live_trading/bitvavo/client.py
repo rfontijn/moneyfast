@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from types import TracebackType
-from typing import Literal, Self
+from typing import Final, Literal, Self
 from uuid import UUID
 
 import httpx
@@ -33,9 +33,9 @@ from app.live_trading.exchange import (
 )
 
 BASE_URL = "https://api.bitvavo.com"
-ORDER_PATH = "/v2/order"
-ORDERS_PATH = "/v2/orders"
-TRADES_PATH = "/v2/trades"
+ORDER_PATH: Final = "/v2/order"
+ORDERS_PATH: Final = "/v2/orders"
+TRADES_PATH: Final = "/v2/trades"
 MAX_WINDOW_MS = 10_000
 MAX_LIMIT = 1000
 # Bitvavo Get trade history: the time window between start and end is at most 24 hours.

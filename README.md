@@ -685,6 +685,49 @@ of een wijziging mag. **Refresh** leest de standen opnieuw. Herhaal een actie
 bij een onzekere uitkomst niet voordat je de stand hebt ververst. Zie
 [docs/tasks/TASK-022B.md](docs/tasks/TASK-022B.md) voor configuratie en gedrag.
 
+### Historische data en backtests in het dashboard (TASK-024B)
+
+Als de beheerpagina aan staat (`RUNTIME_ADMIN_UI_ENABLED=true`, zie hierboven),
+verschijnt onder **Admin** ook **Backtests** op `/admin/backtests`. De pagina
+gebruikt dezelfde login (`/paper/login`), HTTPS-eis, `no-store`, antiforgery en
+hetzelfde server-side `RuntimeAdmin__BackendToken`; er is geen nieuwe
+frontendinstelling. Staat de beheerpagina uit, dan bestaan route en link niet.
+
+De backendvlaggen blijven afzonderlijk: **Historical data** werkt alleen met
+`HISTORICAL_BACKFILL_ENABLED=true`, **Backtests** alleen met
+`BACKTESTING_ENABLED=true` (beide naast `ADMIN_API_ENABLED=true`). Geeft een
+lijstendpoint 404, dan meldt die sectie dat het endpoint niet beschikbaar is en
+biedt ze geen startactie; de andere sectie blijft werken.
+
+- **Historical data**: markt (bijv. `BTC-EUR`), timeframe en een halfopen
+  UTC-periode `[start, end)`. De backend controleert markt, uitlijning en
+  settlementgrens. Annuleren kan alleen bij `queued` of `running`; de pagina toont
+  daarna de status die de API teruggeeft. Opgeslagen candles blijven staan en
+  ontbrekende intervallen worden niet aangevuld; `succeeded` betekent niet
+  gapvrij.
+- **Backtests**: markt, UTC-periode, startcash (quotevaluta), gewenste hoeveelheid
+  (basevaluta) en de zeven verplichte aannames, zonder defaults. Voer getallen in
+  met een punt als decimaalteken; `taker_fee_rate`, `spread_fraction` en
+  `slippage_fraction` zijn fracties (`0.0025` = 0,25%) en statische
+  simulatieaannames, geen Bitvavo-tarieven. Strategie `ema_trend_rsi` 1.0.0,
+  timeframe `1m` en bron `bitvavo_history` liggen vast. De periode plus de 250
+  voorafgaande 1m-candles moeten al opgeslagen zijn; de pagina start geen
+  automatische backfill. Een backtest kan niet worden geannuleerd. Het rapport
+  verschijnt alleen bij `succeeded` en is een historische simulatie, geen
+  voorspelling van toekomstige winst.
+
+Elk startformulier heeft een eigen job-ID. Een POST doet hoogstens één
+backendmutatie zonder automatische retry en leidt daarna door naar de jobstatus,
+zodat verversen niets opnieuw start. Bij een onzekere uitkomst van een start toont de pagina het
+job-ID met een statuslink die in een nieuw tabblad opent; laat het formulier open,
+want opnieuw verzenden gebruikt hetzelfde ID en dezelfde invoer. Ontbreekt het
+endpoint daarna (404), dan blijft starten geblokkeerd. Het ID en de invoer blijven
+dan alleen-lezen zichtbaar met **Check availability again**, dat alleen leest. Het
+formulier komt pas terug als de lijst-GET weer slaagt. Bij een onzekere
+annulering verwijst de pagina naar de statuspagina; annuleer daar alleen opnieuw als
+de job nog actief is. **Refresh** leest alleen. Zie
+[docs/tasks/TASK-024B.md](docs/tasks/TASK-024B.md).
+
 ### Operator paper API (TASK-017C)
 
 Disabled by default (`PAPER_TRADING_API_ENABLED=false`). When disabled, paper routes
@@ -1313,7 +1356,8 @@ Backtesting is disabled by default. Enabling `BACKTESTING_ENABLED` requires
 `ADMIN_API_ENABLED` and a non-empty `BITVAVO_MARKETS` allowlist. Each process runs at
 most one job; this lock does not coordinate replicas. Jobs cannot be cancelled or
 automatically resumed; after abrupt process loss, queued/running jobs are marked
-`interrupted` on startup. The UI follows in TASK-024B. Results describe a historical
+`interrupted` on startup. Operators can start jobs and read reports on the
+`/admin/backtests` page (TASK-024B). Results describe a historical
 simulation and do not predict or establish profitability. See
 [docs/tasks/TASK-024A.md](docs/tasks/TASK-024A.md).
 

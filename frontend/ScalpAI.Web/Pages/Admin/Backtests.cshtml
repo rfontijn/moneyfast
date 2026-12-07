@@ -1,0 +1,488 @@
+@page "/admin/backtests"
+@model ScalpAI.Web.Pages.Admin.BacktestsModel
+@using System.Globalization
+@using ScalpAI.Web.Models
+@using ScalpAI.Web.Pages.Admin
+@{
+    ViewData["Title"] = "Backtests";
+    var backfillDetail = Model.BackfillDetail;
+    var backtestDetail = Model.BacktestDetail;
+    var report = backtestDetail?.Status == BacktestJobStatuses.Succeeded ? backtestDetail.Report : null;
+    var quote = report?.Config.QuoteAsset;
+    var backfillInput = Model.BackfillInput;
+    var backtestInput = Model.BacktestInput;
+    var backtestFinancialFields = new (string Name, string Label, string? Value)[]
+    {
+        ("StartingCash", "Starting cash (quote currency)", backtestInput.StartingCash),
+        ("DesiredQuantity", "Desired quantity per trade (base currency)", backtestInput.DesiredQuantity),
+        ("PriceStep", "Price step (quote currency)", backtestInput.PriceStep),
+        ("QuantityStep", "Quantity step (base currency)", backtestInput.QuantityStep),
+        ("MinimumBaseQuantity", "Minimum base quantity", backtestInput.MinimumBaseQuantity),
+        ("MinimumQuoteNotional", "Minimum quote notional", backtestInput.MinimumQuoteNotional),
+        ("TakerFeeRate", "Taker fee rate (fraction)", backtestInput.TakerFeeRate),
+        ("SpreadFraction", "Spread (fraction of price)", backtestInput.SpreadFraction),
+        ("SlippageFraction", "Slippage (fraction of price)", backtestInput.SlippageFraction),
+    };
+}
+
+<main>
+    <h1>Historical data and backtests</h1>
+    <p><a asp-page="/Admin/Backtests" asp-all-route-data="Model.RefreshRouteValues">Refresh</a> (reads the current status only; nothing is started or retried).</p>
+
+    <section aria-labelledby="historical-data">
+        <h2 id="historical-data">Historical data</h2>
+        <p>
+            Fetches closed historical Bitvavo candles into the backend database under source <code>bitvavo_history</code>.
+            The period is half-open <code>[start, end)</code> in UTC. The backend checks the market, the alignment and
+            how recent the end may be.
+        </p>
+
+        @if (Model.BackfillActionMessage is not null)
+        {
+            <p role="status">@Model.BackfillActionMessage</p>
+        }
+        @if (Model.UncertainBackfillJobId is { } uncertainBackfill)
+        {
+            <p role="alert">
+                Job ID <code>@uncertainBackfill</code>:
+                <a asp-page="/Admin/Backtests" asp-route-backfill="@uncertainBackfill" target="_blank" rel="noopener noreferrer">check the status of this job (opens in a new tab)</a>.
+                @if (Model.BackfillStartBlocked)
+                {
+                    <text>Starting is blocked until the backfill endpoint is confirmed available, so this request cannot be sent again now.
+                    The original job ID and input are kept below; keep this page open and use "Check availability again".</text>
+                }
+                else
+                {
+                    <text>Keep this page open: if the job does not exist, resubmit this form with the same job ID and input.</text>
+                }
+            </p>
+        }
+        @if (Model.UncertainBackfillCancelJobId is { } uncertainCancel)
+        {
+            <p role="alert">
+                Job ID <code>@uncertainCancel</code>:
+                <a asp-page="/Admin/Backtests" asp-route-backfill="@uncertainCancel">open the job status page</a>.
+                Request cancellation again there only if the job is still queued or running.
+                Do not use the start form below for this: it starts a new job.
+            </p>
+        }
+        @if (Model.BackfillListMessage is not null)
+        {
+            <p role="alert">@Model.BackfillListMessage</p>
+        }
+        @if (Model.BackfillDetailMessage is not null)
+        {
+            <p role="alert">@Model.BackfillDetailMessage</p>
+        }
+
+        @if (backfillDetail is not null)
+        {
+            <h3>Backfill job @backfillDetail.Id</h3>
+            <table aria-label="Backfill job details">
+                <tbody>
+                    <tr><th scope="row">Status</th><td>@backfillDetail.Status</td></tr>
+                    <tr><th scope="row">Market</th><td>@backfillDetail.Market</td></tr>
+                    <tr><th scope="row">Timeframe</th><td>@backfillDetail.Timeframe</td></tr>
+                    <tr><th scope="row">Source</th><td>@backfillDetail.Source</td></tr>
+                    <tr><th scope="row">Period (UTC, end exclusive)</th><td>@BacktestsModel.Utc(backfillDetail.RangeStart) – @BacktestsModel.Utc(backfillDetail.RangeEnd)</td></tr>
+                    <tr><th scope="row">Error</th><td>@BacktestsModel.DescribeBackfillError(backfillDetail.ErrorCode)</td></tr>
+                    <tr><th scope="row">Fetched</th><td>@backfillDetail.FetchedCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Inserted</th><td>@backfillDetail.InsertedCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Duplicate</th><td>@backfillDetail.DuplicateCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Rejected</th><td>@backfillDetail.RejectedCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Out of window</th><td>@backfillDetail.OutOfWindowCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Intervals processed / expected</th><td>@backfillDetail.ProcessedIntervals.ToString(CultureInfo.InvariantCulture) / @backfillDetail.ExpectedIntervals.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Requested by</th><td>@backfillDetail.RequestedBy</td></tr>
+                    <tr><th scope="row">Created</th><td>@BacktestsModel.Utc(backfillDetail.CreatedAt)</td></tr>
+                    <tr><th scope="row">Started</th><td>@BacktestsModel.Utc(backfillDetail.StartedAt)</td></tr>
+                    <tr><th scope="row">Finished</th><td>@BacktestsModel.Utc(backfillDetail.FinishedAt)</td></tr>
+                </tbody>
+            </table>
+            @if (backfillDetail.Status == CandleBackfillStatuses.Succeeded)
+            {
+                <p>
+                    Succeeded means the requested period was processed. It does not mean the dataset is free of gaps:
+                    intervals without trades are not stored.
+                </p>
+            }
+            @if (CandleBackfillStatuses.IsActive(backfillDetail.Status))
+            {
+                <p>
+                    Cancelling stops the job after the current window. Candles that are already stored remain stored,
+                    and missing intervals are not filled in.
+                </p>
+                <form method="post" asp-page="/Admin/Backtests" asp-page-handler="CancelBackfill" asp-antiforgery="true">
+                    <input type="hidden" name="job_id" value="@backfillDetail.Id" />
+                    <button type="submit">Request cancellation</button>
+                </form>
+            }
+        }
+
+        @if (Model.BackfillStartBlocked)
+        {
+            <p>@(Model.BackfillEndpointUnavailable ? "Starting a backfill is not available." : "Starting a backfill is blocked until the job list can be read again.")</p>
+            @if (Model.UncertainBackfillJobId is not null)
+            {
+                <h3>Original backfill request (kept, not sent again)</h3>
+                <form method="post" asp-page="/Admin/Backtests" asp-page-handler="RecheckBackfill" asp-antiforgery="true">
+                    <input type="hidden" name="backfill.JobId" value="@backfillInput.JobId" />
+                    <input type="hidden" name="backfill.Market" value="@backfillInput.Market" />
+                    <input type="hidden" name="backfill.Timeframe" value="@backfillInput.Timeframe" />
+                    <input type="hidden" name="backfill.Start" value="@backfillInput.Start" />
+                    <input type="hidden" name="backfill.End" value="@backfillInput.End" />
+                    <table aria-label="Original backfill request">
+                        <tbody>
+                            <tr><th scope="row">Job ID</th><td><code>@backfillInput.JobId</code></td></tr>
+                            <tr><th scope="row">Market</th><td>@backfillInput.Market</td></tr>
+                            <tr><th scope="row">Timeframe</th><td>@backfillInput.Timeframe</td></tr>
+                            <tr><th scope="row">Start (UTC, inclusive)</th><td>@backfillInput.Start</td></tr>
+                            <tr><th scope="row">End (UTC, exclusive)</th><td>@backfillInput.End</td></tr>
+                        </tbody>
+                    </table>
+                    <button type="submit">Check availability again (does not start a job)</button>
+                </form>
+            }
+        }
+        else
+        {
+            var input = backfillInput;
+            <h3>Start a backfill</h3>
+            <form method="post" asp-page="/Admin/Backtests" asp-page-handler="StartBackfill" asp-antiforgery="true">
+                <input type="hidden" name="backfill.JobId" value="@input.JobId" />
+                <p>Job ID: <code>@input.JobId</code></p>
+                <p>
+                    <label>Market (for example BTC-EUR)
+                        <input type="text" name="backfill.Market" value="@input.Market" maxlength="64" autocomplete="off" required />
+                    </label>
+                </p>
+                <p>
+                    <label>Timeframe
+                        <select name="backfill.Timeframe">
+                            @foreach (var timeframe in CandleBackfillTimeframes.All)
+                            {
+                                if (timeframe == input.Timeframe)
+                                {
+                                    <option value="@timeframe" selected>@timeframe</option>
+                                }
+                                else
+                                {
+                                    <option value="@timeframe">@timeframe</option>
+                                }
+                            }
+                        </select>
+                    </label>
+                </p>
+                <p>
+                    <label>Start (UTC, inclusive)
+                        <input type="datetime-local" name="backfill.Start" value="@input.Start" step="60" required />
+                    </label>
+                </p>
+                <p>
+                    <label>End (UTC, exclusive)
+                        <input type="datetime-local" name="backfill.End" value="@input.End" step="60" required />
+                    </label>
+                </p>
+                <button type="submit">Start backfill</button>
+            </form>
+        }
+
+        @if (Model.Backfills is { } backfills)
+        {
+            <h3>Recent backfill jobs</h3>
+            @if (backfills.Count == 0)
+            {
+                <p>No backfill jobs yet.</p>
+            }
+            else
+            {
+                <table aria-label="Recent backfill jobs">
+                    <thead>
+                        <tr>
+                            <th scope="col">Job</th><th scope="col">Status</th><th scope="col">Market</th>
+                            <th scope="col">Timeframe</th><th scope="col">Source</th><th scope="col">Period (UTC, end exclusive)</th>
+                            <th scope="col">Error</th><th scope="col">Fetched</th><th scope="col">Inserted</th>
+                            <th scope="col">Duplicate</th><th scope="col">Rejected</th><th scope="col">Out of window</th>
+                            <th scope="col">Intervals processed / expected</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var job in backfills)
+                        {
+                            var id = job.Id;
+                            <tr>
+                                <td><a asp-page="/Admin/Backtests" asp-route-backfill="@id">@id</a></td>
+                                <td>@job.Status</td>
+                                <td>@job.Market</td>
+                                <td>@job.Timeframe</td>
+                                <td>@job.Source</td>
+                                <td>@BacktestsModel.Utc(job.RangeStart) – @BacktestsModel.Utc(job.RangeEnd)</td>
+                                <td>@(job.ErrorCode ?? "None")</td>
+                                <td>@job.FetchedCount.ToString(CultureInfo.InvariantCulture)</td>
+                                <td>@job.InsertedCount.ToString(CultureInfo.InvariantCulture)</td>
+                                <td>@job.DuplicateCount.ToString(CultureInfo.InvariantCulture)</td>
+                                <td>@job.RejectedCount.ToString(CultureInfo.InvariantCulture)</td>
+                                <td>@job.OutOfWindowCount.ToString(CultureInfo.InvariantCulture)</td>
+                                <td>@job.ProcessedIntervals.ToString(CultureInfo.InvariantCulture) / @job.ExpectedIntervals.ToString(CultureInfo.InvariantCulture)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    </section>
+
+    <section aria-labelledby="backtests">
+        <h2 id="backtests">Backtests</h2>
+        <p>
+            Offline simulation of strategy <code>@BacktestFixedInputs.StrategyId</code> @BacktestFixedInputs.StrategyVersion
+            on timeframe <code>@BacktestFixedInputs.Timeframe</code> with stored <code>@BacktestFixedInputs.Source</code>
+            candles. The period is half-open <code>[start, end)</code> in UTC. The job needs every 1m candle in the period
+            plus the @BacktestFixedInputs.WarmupCandles.ToString(CultureInfo.InvariantCulture) directly preceding 1m candles
+            from the same source. Missing candles can make the job fail; this page does not start a backfill automatically.
+            A backtest cannot be cancelled.
+        </p>
+
+        @if (Model.BacktestActionMessage is not null)
+        {
+            <p role="status">@Model.BacktestActionMessage</p>
+        }
+        @if (Model.UncertainBacktestJobId is { } uncertainBacktest)
+        {
+            <p role="alert">
+                Job ID <code>@uncertainBacktest</code>:
+                <a asp-page="/Admin/Backtests" asp-route-backtest="@uncertainBacktest" target="_blank" rel="noopener noreferrer">check the status of this job (opens in a new tab)</a>.
+                @if (Model.BacktestStartBlocked)
+                {
+                    <text>Starting is blocked until the backtest endpoint is confirmed available, so this request cannot be sent again now.
+                    The original job ID and input are kept below; keep this page open and use "Check availability again".</text>
+                }
+                else
+                {
+                    <text>Keep this page open: if the job does not exist, resubmit this form with the same job ID and input.</text>
+                }
+            </p>
+        }
+        @if (Model.BacktestListMessage is not null)
+        {
+            <p role="alert">@Model.BacktestListMessage</p>
+        }
+        @if (Model.BacktestDetailMessage is not null)
+        {
+            <p role="alert">@Model.BacktestDetailMessage</p>
+        }
+
+        @if (backtestDetail is not null)
+        {
+            <h3>Backtest job @backtestDetail.Id</h3>
+            <table aria-label="Backtest job details">
+                <tbody>
+                    <tr><th scope="row">Status</th><td>@backtestDetail.Status</td></tr>
+                    <tr><th scope="row">Market</th><td>@backtestDetail.Market</td></tr>
+                    <tr><th scope="row">Timeframe</th><td>@backtestDetail.Timeframe</td></tr>
+                    <tr><th scope="row">Source</th><td>@backtestDetail.Source</td></tr>
+                    <tr><th scope="row">Period (UTC, end exclusive)</th><td>@BacktestsModel.Utc(backtestDetail.RangeStart) – @BacktestsModel.Utc(backtestDetail.RangeEnd)</td></tr>
+                    <tr><th scope="row">Error</th><td>@BacktestsModel.DescribeBacktestError(backtestDetail.ErrorCode)</td></tr>
+                    <tr><th scope="row">Requested by</th><td>@backtestDetail.RequestedBy</td></tr>
+                    <tr><th scope="row">Created</th><td>@BacktestsModel.Utc(backtestDetail.CreatedAt)</td></tr>
+                    <tr><th scope="row">Started</th><td>@BacktestsModel.Utc(backtestDetail.StartedAt)</td></tr>
+                    <tr><th scope="row">Finished</th><td>@BacktestsModel.Utc(backtestDetail.FinishedAt)</td></tr>
+                </tbody>
+            </table>
+            @if (backtestDetail.Status is BacktestJobStatuses.Queued or BacktestJobStatuses.Running)
+            {
+                <p>The job is @backtestDetail.Status. There is no progress indicator; refresh to check again.</p>
+            }
+        }
+
+        @if (report is not null)
+        {
+            var financials = report.Financials;
+            var trades = report.Trades;
+            var drawdown = report.Drawdown;
+            var assumptions = report.Config.Assumptions;
+            <h3>Report</h3>
+            <p role="note">
+                This is a historical simulation with static assumptions. It is not a prediction of future profit.
+                All amounts are in @quote, the quote currency. Ratios are fractions (0.05 means 5%).
+            </p>
+            <table aria-label="Backtest report">
+                <tbody>
+                    <tr><th scope="row">Market / source</th><td>@(backtestDetail!.Market) / @report.Config.Source</td></tr>
+                    <tr><th scope="row">Period (UTC, end exclusive)</th><td>@BacktestsModel.Utc(report.Config.Start) – @BacktestsModel.Utc(report.Config.End)</td></tr>
+                    <tr><th scope="row">Strategy</th><td>@report.StrategyId @report.StrategyVersion</td></tr>
+                    <tr><th scope="row">Data start (warm-up start)</th><td>@BacktestsModel.Utc(report.DataStart)</td></tr>
+                    <tr><th scope="row">Warm-up candles</th><td>@report.WarmupCandleCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Trading candles</th><td>@report.TradingCandleCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Desired quantity (base)</th><td>@report.Config.DesiredQuantity</td></tr>
+                    <tr><th scope="row">Starting cash</th><td>@financials.StartingCash @quote</td></tr>
+                    <tr><th scope="row">Final cash</th><td>@financials.FinalCash @quote</td></tr>
+                    <tr><th scope="row">Final equity</th><td>@financials.FinalEquity @quote</td></tr>
+                    <tr><th scope="row">Realized PnL</th><td>@financials.RealizedPnl @quote</td></tr>
+                    <tr><th scope="row">Unrealized PnL</th><td>@financials.UnrealizedPnl @quote</td></tr>
+                    <tr><th scope="row">Total PnL</th><td>@financials.TotalPnl @quote</td></tr>
+                    <tr><th scope="row">Total return (fraction)</th><td>@financials.TotalReturn</td></tr>
+                    <tr><th scope="row">Fees paid</th><td>@financials.TotalFeesPaid @quote</td></tr>
+                    <tr><th scope="row">Closed trades</th><td>@trades.ClosedTradeCount.ToString(CultureInfo.InvariantCulture) (won @trades.WinningTradeCount.ToString(CultureInfo.InvariantCulture), lost @trades.LosingTradeCount.ToString(CultureInfo.InvariantCulture), break-even @trades.BreakEvenTradeCount.ToString(CultureInfo.InvariantCulture))</td></tr>
+                    <tr><th scope="row">Fills</th><td>@trades.FillCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Win rate (fraction)</th><td>@BacktestsModel.Optional(trades.WinRate)</td></tr>
+                    <tr><th scope="row">Gross profit / gross loss</th><td>@trades.GrossProfit @quote / @trades.GrossLoss @quote</td></tr>
+                    <tr><th scope="row">Profit factor</th><td>@BacktestsModel.Optional(trades.ProfitFactor)</td></tr>
+                    <tr><th scope="row">Average trade PnL</th><td>@(trades.AverageTradePnl is { } average ? $"{average} {quote}" : "Not available")</td></tr>
+                    <tr><th scope="row">Rejected entries</th><td>@trades.RejectedEntryCount.ToString(CultureInfo.InvariantCulture)</td></tr>
+                    <tr><th scope="row">Max candle-close drawdown (fraction)</th><td>@drawdown.MaxDrawdownFraction</td></tr>
+                    <tr><th scope="row">Max candle-close drawdown (amount)</th><td>@drawdown.MaxDrawdownAmount @quote</td></tr>
+                    <tr><th scope="row">Drawdown peak</th><td>@BacktestsModel.Utc(drawdown.PeakTime) @(drawdown.PeakEquity is { } peak ? $"({peak} {quote})" : "")</td></tr>
+                    <tr><th scope="row">Drawdown trough</th><td>@BacktestsModel.Utc(drawdown.TroughTime) @(drawdown.TroughEquity is { } trough ? $"({trough} {quote})" : "")</td></tr>
+                    <tr>
+                        <th scope="row">Open position at the end</th>
+                        <td>
+                            @if (financials.OpenPositionValued)
+                            {
+                                <text>Quantity @financials.OpenPositionQuantity, valued at @BacktestsModel.Optional(financials.OpenPositionNetValue) @quote
+                                (entry cost @BacktestsModel.Optional(financials.OpenPositionEntryCost) @quote).
+                                This position is valued into final equity; it was not closed and is not a closed trade.</text>
+                            }
+                            else
+                            {
+                                <text>None</text>
+                            }
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            @if (trades.RejectedEntriesByReason.Count > 0)
+            {
+                <table aria-label="Rejected entries by reason">
+                    <thead><tr><th scope="col">Rejection reason</th><th scope="col">Count</th></tr></thead>
+                    <tbody>
+                        @foreach (var rejected in trades.RejectedEntriesByReason)
+                        {
+                            <tr><td>@rejected.Reason</td><td>@rejected.Count.ToString(CultureInfo.InvariantCulture)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            <h4>Assumptions used (static simulation values)</h4>
+            <table aria-label="Backtest assumptions">
+                <tbody>
+                    <tr><th scope="row">Origin</th><td>@assumptions.Origin</td></tr>
+                    <tr><th scope="row">Price step</th><td>@assumptions.PriceStep @quote</td></tr>
+                    <tr><th scope="row">Quantity step (base)</th><td>@assumptions.QuantityStep</td></tr>
+                    <tr><th scope="row">Minimum base quantity</th><td>@assumptions.MinimumBaseQuantity</td></tr>
+                    <tr><th scope="row">Minimum quote notional</th><td>@assumptions.MinimumQuoteNotional @quote</td></tr>
+                    <tr><th scope="row">Taker fee rate (fraction)</th><td>@assumptions.TakerFeeRate</td></tr>
+                    <tr><th scope="row">Spread (fraction)</th><td>@assumptions.SpreadFraction</td></tr>
+                    <tr><th scope="row">Slippage (fraction)</th><td>@assumptions.SlippageFraction</td></tr>
+                </tbody>
+            </table>
+        }
+
+        @if (Model.BacktestStartBlocked)
+        {
+            <p>@(Model.BacktestEndpointUnavailable ? "Starting a backtest is not available." : "Starting a backtest is blocked until the job list can be read again.")</p>
+            @if (Model.UncertainBacktestJobId is not null)
+            {
+                <h3>Original backtest request (kept, not sent again)</h3>
+                <form method="post" asp-page="/Admin/Backtests" asp-page-handler="RecheckBacktest" asp-antiforgery="true">
+                    <input type="hidden" name="backtest.JobId" value="@backtestInput.JobId" />
+                    <input type="hidden" name="backtest.Market" value="@backtestInput.Market" />
+                    <input type="hidden" name="backtest.Start" value="@backtestInput.Start" />
+                    <input type="hidden" name="backtest.End" value="@backtestInput.End" />
+                    @foreach (var field in backtestFinancialFields)
+                    {
+                        <input type="hidden" name="@("backtest." + field.Name)" value="@field.Value" />
+                    }
+                    <table aria-label="Original backtest request">
+                        <tbody>
+                            <tr><th scope="row">Job ID</th><td><code>@backtestInput.JobId</code></td></tr>
+                            <tr><th scope="row">Market</th><td>@backtestInput.Market</td></tr>
+                            <tr><th scope="row">Start (UTC, inclusive)</th><td>@backtestInput.Start</td></tr>
+                            <tr><th scope="row">End (UTC, exclusive)</th><td>@backtestInput.End</td></tr>
+                            @foreach (var field in backtestFinancialFields)
+                            {
+                                <tr><th scope="row">@field.Label</th><td>@field.Value</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                    <button type="submit">Check availability again (does not start a job)</button>
+                </form>
+            }
+        }
+        else
+        {
+            var input = backtestInput;
+            <h3>Start a backtest</h3>
+            <p>
+                Enter every value as a plain decimal number with a dot as decimal separator (for example 1000.50).
+                There are no defaults. The taker fee rate, spread and slippage are fractions: 0.0025 means 0.25%.
+                These are static simulation assumptions, not current or historical Bitvavo fees or market rules.
+            </p>
+            <form method="post" asp-page="/Admin/Backtests" asp-page-handler="StartBacktest" asp-antiforgery="true">
+                <input type="hidden" name="backtest.JobId" value="@input.JobId" />
+                <p>Job ID: <code>@input.JobId</code></p>
+                <p>
+                    <label>Market (for example BTC-EUR)
+                        <input type="text" name="backtest.Market" value="@input.Market" maxlength="64" autocomplete="off" required />
+                    </label>
+                </p>
+                <p>
+                    <label>Start (UTC, inclusive)
+                        <input type="datetime-local" name="backtest.Start" value="@input.Start" step="60" required />
+                    </label>
+                </p>
+                <p>
+                    <label>End (UTC, exclusive)
+                        <input type="datetime-local" name="backtest.End" value="@input.End" step="60" required />
+                    </label>
+                </p>
+                @foreach (var (name, label, value) in backtestFinancialFields)
+                {
+                    <p>
+                        <label>@label
+                            <input type="text" inputmode="decimal" name="@("backtest." + name)" value="@value"
+                                   maxlength="@DecimalText.MaxRequestLength.ToString(CultureInfo.InvariantCulture)" autocomplete="off" required />
+                        </label>
+                    </p>
+                }
+                <button type="submit">Start backtest</button>
+            </form>
+        }
+
+        @if (Model.Backtests is { } backtests)
+        {
+            <h3>Recent backtest jobs</h3>
+            @if (backtests.Count == 0)
+            {
+                <p>No backtest jobs yet.</p>
+            }
+            else
+            {
+                <table aria-label="Recent backtest jobs">
+                    <thead>
+                        <tr>
+                            <th scope="col">Job</th><th scope="col">Status</th><th scope="col">Market</th>
+                            <th scope="col">Timeframe</th><th scope="col">Source</th><th scope="col">Period (UTC, end exclusive)</th>
+                            <th scope="col">Error</th><th scope="col">Report</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var job in backtests)
+                        {
+                            var id = job.Id;
+                            <tr>
+                                <td><a asp-page="/Admin/Backtests" asp-route-backtest="@id">@id</a></td>
+                                <td>@job.Status</td>
+                                <td>@job.Market</td>
+                                <td>@job.Timeframe</td>
+                                <td>@job.Source</td>
+                                <td>@BacktestsModel.Utc(job.RangeStart) – @BacktestsModel.Utc(job.RangeEnd)</td>
+                                <td>@(job.ErrorCode ?? "None")</td>
+                                <td>@(job.ReportAvailable ? "Available" : "None")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    </section>
+</main>

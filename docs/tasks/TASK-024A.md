@@ -1,6 +1,6 @@
 # TASK-024A - Backtest-jobs (backend)
 
-Status: In uitvoering.
+Status: afgerond en gecommit. De review en verificatie zijn afgerond.
 
 ## Doel en grenzen
 

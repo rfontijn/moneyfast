@@ -187,6 +187,21 @@ if (runtimeAdminEnabled)
             UseCookies = false,
         })
         .RemoveAllLoggers();
+
+    // TASK-024B job routes use the same admin token and trusted backend transport as runtime admin.
+    builder.Services.AddHttpClient<BacktestAdminApiClient>((services, client) =>
+    {
+        var backend = services.GetRequiredService<IOptions<BackendOptions>>().Value;
+        var baseUrl = backend.BaseUrl!.ToString();
+        client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+        client.Timeout = TimeSpan.FromSeconds(backend.TimeoutSeconds);
+    })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        })
+        .RemoveAllLoggers();
 }
 
 builder.Services.AddSignalR();

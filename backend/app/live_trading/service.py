@@ -414,6 +414,40 @@ class LiveTradingLedger:
         async with self._sessions() as session:
             return await LiveRepository(session).reconciliation_candidates()
 
+    async def order_by_exchange_id(self, market: str, exchange_order_id: str) -> LiveOrder | None:
+        """Read only: the local order with exactly this market and exchange order ID."""
+        async with self._sessions() as session:
+            row = await LiveRepository(session).find_order(market, exchange_order_id)
+            return None if row is None else _live_order(row)
+
+    async def order_by_client_id(self, client_order_id: UUID) -> LiveOrder | None:
+        """Read only: the local order with exactly this client order ID."""
+        async with self._sessions() as session:
+            row = await LiveRepository(session).find_order_by_client_id(client_order_id)
+            return None if row is None else _live_order(row)
+
+    async def open_incident_once(self, incident: ReconciliationIncident) -> bool:
+        """Open the incident unless an equal one is still open; block trading either way.
+
+        Equal means the same kind, order, fill and description. Returns whether it was opened.
+        """
+        if incident.resolved_at is not None or incident.resolution_reason is not None:
+            raise LiveLedgerError("cannot open an already resolved incident")
+        async with self._transaction() as (repo, state, _):
+            if incident.order_id is not None:
+                await self._order(repo, incident.order_id)
+            self._block(state, incident.kind)
+            if any(
+                (item.kind, item.order_id, item.fill_id, item.description)
+                == (incident.kind, incident.order_id, incident.fill_id, incident.description)
+                for item in await repo.open_incidents()
+            ):
+                return False
+            if await repo.session.get(LiveIncidentRecord, incident.id) is not None:
+                raise LiveLedgerError("incident ID has already been used")
+            repo.session.add(LiveIncidentRecord(**incident.model_dump()))
+            return True
+
     async def open_incident(self, incident: ReconciliationIncident) -> ReconciliationIncident:
         if incident.resolved_at is not None or incident.resolution_reason is not None:
             raise LiveLedgerError("cannot open an already resolved incident")
@@ -637,3 +671,7 @@ class LiveTradingLedger:
 
 def _fees(fills: Sequence[LiveFill], currency: str) -> Decimal:
     return sum((fill.fee or ZERO for fill in fills if fill.fee_currency == currency), ZERO)
+
+
+def _live_order(row: LiveOrderRecord) -> LiveOrder:
+    return LiveOrder.model_validate(row, from_attributes=True, strict=False)

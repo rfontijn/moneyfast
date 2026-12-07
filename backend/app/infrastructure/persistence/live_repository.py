@@ -58,6 +58,11 @@ class LiveRepository:
             select(LiveOrderRecord).filter_by(market=market, exchange_order_id=exchange_id)
         )
 
+    async def find_order_by_client_id(self, client_order_id: UUID) -> LiveOrderRecord | None:
+        return await self.session.scalar(
+            select(LiveOrderRecord).filter_by(client_order_id=client_order_id)
+        )
+
     async def lock_stops(self, entry_id: UUID) -> list[LiveOrderRecord]:
         result = await self.session.scalars(
             select(LiveOrderRecord)

@@ -1,4 +1,4 @@
-"""Map a Bitvavo ``GET /v2/order`` response to the provider-neutral order view.
+"""Map Bitvavo ``GET /v2/order``, ``/v2/orders`` and ``/v2/trades`` responses to views.
 
 Identity is checked first: a response for another market or order is never trusted.
 Amounts must be JSON strings (no floats, NaN or Infinity); timestamps are epoch milliseconds.
@@ -13,8 +13,11 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from app.live_trading.exchange import (
+    ExchangeOrderPage,
     ExchangeOrderRead,
     ExchangeOrderView,
+    ExchangeTrade,
+    ExchangeTradePage,
     PayloadDefect,
     ReadOutcome,
 )
@@ -173,3 +176,95 @@ def map_order(
     except ValueError:
         return _invalid(PayloadDefect.FILL)
     return ExchangeOrderRead(outcome=ReadOutcome.FOUND, order=view)
+
+
+def _invalid_orders(defect: PayloadDefect) -> ExchangeOrderPage:
+    return ExchangeOrderPage(outcome=ReadOutcome.INVALID_PAYLOAD, defect=defect)
+
+
+def map_order_page(payload: object, *, market: str) -> ExchangeOrderPage:
+    """Map a ``GET /v2/orders`` page. One malformed item invalidates the whole page."""
+    if not isinstance(payload, list):
+        return _invalid_orders(PayloadDefect.IDENTITY)
+    orders: list[ExchangeOrderView] = []
+    external: list[str] = []
+    for item in payload:
+        if not isinstance(item, dict) or item.get("market") != market:
+            return _invalid_orders(PayloadDefect.IDENTITY)
+        order_id = item.get("orderId")
+        if not isinstance(order_id, str) or not 1 <= len(order_id) <= 64:
+            return _invalid_orders(PayloadDefect.IDENTITY)
+        if "clientOrderId" not in item:
+            # Bitvavo returns clientOrderId only if it was set; ScalpAI always sets one.
+            external.append(order_id)
+            continue
+        read = map_order(item, market=market, exchange_order_id=order_id, client_order_id=None)
+        if read.order is None:
+            return _invalid_orders(read.defect or PayloadDefect.ORDER)
+        orders.append(read.order)
+    try:
+        return ExchangeOrderPage(
+            outcome=ReadOutcome.FOUND, orders=tuple(orders), external_order_ids=tuple(external)
+        )
+    except ValueError:
+        return _invalid_orders(PayloadDefect.IDENTITY)
+
+
+class _WireTrade(_Wire):
+    id: StrictStr
+    order_id: StrictStr = Field(alias="orderId")
+    client_order_id: StrictStr | None = Field(default=None, alias="clientOrderId")
+    operator_id: StrictInt = Field(alias="operatorId")
+    timestamp: StrictInt
+    amount: BitvavoDecimal
+    price: BitvavoDecimal
+    taker: StrictBool
+    settled: StrictBool
+    fee: BitvavoDecimal | None = None
+    fee_currency: StrictStr | None = Field(default=None, alias="feeCurrency")
+
+
+def _trade(raw: object, market: str) -> ExchangeTrade:
+    wire = _WireTrade.model_validate(raw)
+    if wire.settled and (wire.fee is None or wire.fee_currency is None):
+        raise ValueError("a settled trade requires a fee and a fee currency")
+    client_id = None
+    if wire.client_order_id is not None:
+        client_id = _uuid(wire.client_order_id)
+        if client_id is None:
+            raise ValueError("clientOrderId must be a UUID")
+    fill = LiveFill(
+        market=market,
+        exchange_order_id=wire.order_id,
+        fill_id=wire.id,
+        amount=wire.amount,
+        price=wire.price,
+        taker=wire.taker,
+        settled=wire.settled,
+        # The fee of a not-yet-settled trade is provisional and is never passed on.
+        fee=wire.fee if wire.settled else None,
+        fee_currency=wire.fee_currency if wire.settled else None,
+        source=FillSource.REST_TRADES,
+        executed_at=from_epoch_ms(wire.timestamp),
+    )
+    return ExchangeTrade(fill=fill, client_order_id=client_id, operator_id=wire.operator_id)
+
+
+def _invalid_trades(defect: PayloadDefect) -> ExchangeTradePage:
+    return ExchangeTradePage(outcome=ReadOutcome.INVALID_PAYLOAD, defect=defect)
+
+
+def map_trade_page(payload: object, *, market: str) -> ExchangeTradePage:
+    """Map a ``GET /v2/trades`` page. One malformed item invalidates the whole page.
+
+    ``side`` is not read: its meaning in trade history is not confirmed.
+    """
+    if not isinstance(payload, list):
+        return _invalid_trades(PayloadDefect.IDENTITY)
+    if any(not isinstance(item, dict) or item.get("market") != market for item in payload):
+        return _invalid_trades(PayloadDefect.IDENTITY)
+    try:
+        trades = tuple(_trade(item, market) for item in payload)
+        return ExchangeTradePage(outcome=ReadOutcome.FOUND, trades=trades)
+    except ValueError:
+        return _invalid_trades(PayloadDefect.FILL)

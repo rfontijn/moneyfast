@@ -152,9 +152,9 @@ async def test_sends_one_signed_get_order_request(lookup: dict[str, Any], query:
     assert request.headers["Bitvavo-Access-Signature"] == expected_signature(query)
 
 
-def test_reader_exposes_no_other_request_than_get_order() -> None:
+def test_reader_exposes_no_other_request_than_the_fixed_reads() -> None:
     public = {name for name in dir(BitvavoOrderReader) if not name.startswith("_")}
-    assert public == {"aclose", "get_order"}
+    assert public == {"aclose", "get_order", "get_orders", "get_trade_history"}
 
 
 @pytest.mark.parametrize(

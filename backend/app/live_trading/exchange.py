@@ -1,10 +1,11 @@
 """Provider-neutral, read-only view of an exchange order. No submit, amend or cancel."""
 
+from datetime import datetime
 from enum import StrEnum
-from typing import Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from app.domain.market.values import AssetCode, DomainModel, ExternalId
 from app.live_trading.models import (
@@ -100,4 +101,94 @@ class ExchangeOrderReader(Protocol):
         client_order_id: UUID | None = None,
     ) -> ExchangeOrderRead:
         """Read one own order by exactly one of the exchange or client order ID."""
+        ...
+
+
+# Bitvavo documents ``operatorId`` as a signed 64-bit integer.
+OperatorId = Annotated[int, Field(strict=True, ge=-(2**63), le=2**63 - 1)]
+
+
+def _validate_page(outcome: ReadOutcome, defect: PayloadDefect | None, items: int) -> None:
+    if outcome == ReadOutcome.NOT_FOUND:
+        raise ValueError("a list read has no not_found outcome")
+    if items and outcome != ReadOutcome.FOUND:
+        raise ValueError("items are present only for a successful page read")
+    if (defect is not None) != (outcome == ReadOutcome.INVALID_PAYLOAD):
+        raise ValueError("a defect is present exactly for an invalid payload")
+
+
+class ExchangeOrderPage(DomainModel):
+    """One page of a market's order list. ``found`` means the page itself was read."""
+
+    outcome: ReadOutcome
+    # Orders carrying a client order ID, fully mapped like a single Get order.
+    orders: tuple[ExchangeOrderView, ...] = ()
+    # Orders without a client order ID. ScalpAI always sets one, so these are external.
+    external_order_ids: tuple[ExternalId, ...] = ()
+    defect: PayloadDefect | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        _validate_page(self.outcome, self.defect, len(self.orders) + len(self.external_order_ids))
+        ids = [order.exchange_order_id for order in self.orders] + list(self.external_order_ids)
+        if len(set(ids)) != len(ids):
+            raise ValueError("an order page must not repeat an order ID")
+        if len({order.market for order in self.orders}) > 1:
+            raise ValueError("an order page covers exactly one market")
+        return self
+
+
+class ExchangeTrade(DomainModel):
+    """One own trade. ``side`` is deliberately not carried: its meaning is not confirmed."""
+
+    fill: LiveFill
+    client_order_id: UUID | None = None
+    operator_id: OperatorId
+
+    @model_validator(mode="after")
+    def validate_source(self) -> Self:
+        if self.fill.source != FillSource.REST_TRADES:
+            raise ValueError("trade history fills must have source rest_trades")
+        return self
+
+
+class ExchangeTradePage(DomainModel):
+    """One page of a market's trade history. ``found`` means the page itself was read."""
+
+    outcome: ReadOutcome
+    trades: tuple[ExchangeTrade, ...] = ()
+    defect: PayloadDefect | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        _validate_page(self.outcome, self.defect, len(self.trades))
+        keys = [
+            (trade.fill.market, trade.fill.exchange_order_id, trade.fill.fill_id)
+            for trade in self.trades
+        ]
+        if len(set(keys)) != len(keys):
+            raise ValueError("a trade page must not repeat a fill identity")
+        if len({trade.fill.market for trade in self.trades}) > 1:
+            raise ValueError("a trade page covers exactly one market")
+        return self
+
+
+class ExchangeHistoryReader(Protocol):
+    """Read-only order list and trade history. Time bounds are whole UTC milliseconds."""
+
+    async def get_orders(
+        self,
+        market: str,
+        *,
+        limit: int,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> ExchangeOrderPage:
+        """Read one page of own orders of one market."""
+        ...
+
+    async def get_trade_history(
+        self, market: str, *, limit: int, start: datetime, end: datetime
+    ) -> ExchangeTradePage:
+        """Read one page of own trades of one market within at most 24 hours."""
         ...

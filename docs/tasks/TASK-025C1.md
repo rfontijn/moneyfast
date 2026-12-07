@@ -1,6 +1,6 @@
 # TASK-025C1 – Bitvavo read-only orderreconciliatie via Get order
 
-Status: in uitvoering.
+Status: afgerond en gecommit.
 
 Onderdeel van [TASK-025](./TASK-025.md). Bouwt voort op [TASK-025B](./TASK-025B.md).
 

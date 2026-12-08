@@ -1,6 +1,6 @@
 # TASK-025E2 – Live-worker: recovery, reconciliatie en de ene stop na de fill
 
-Status: geïmplementeerd; nog niet gecommit.
+Status: geïmplementeerd; CI groen.
 
 Onderdeel van [TASK-025](./TASK-025.md). Bouwt op [TASK-025E1](./TASK-025E1.md). De
 vergrendeling in de code, `LIVE_ORDER_SUBMISSION_VERIFIED`, blijft `False`. Zolang die dicht is,

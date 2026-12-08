@@ -38,6 +38,7 @@ from app.live_trading.models import (
     OrderRole,
     OrderSnapshot,
     OrderStatus,
+    PositionOverview,
     PositionStatus,
     ProtectionView,
     Reason,
@@ -376,6 +377,30 @@ class LiveTradingLedger:
         """Read only: incidents ordered by opening time; resolved ones stay recorded."""
         async with self._sessions() as session:
             return await LiveRepository(session).incidents(open_only=open_only)
+
+    async def proposals(self, *, pending_only: bool, limit: int) -> list[LiveProposal]:
+        """Read only: proposals, newest first."""
+        async with self._sessions() as session:
+            rows = await LiveRepository(session).proposals(pending_only=pending_only, limit=limit)
+            return [_proposal(row) for row in rows]
+
+    async def positions(self, *, open_only: bool, limit: int) -> list[PositionOverview]:
+        """Read only: positions, newest entry first, with their single protective stop."""
+        async with self._sessions() as session:
+            rows = await LiveRepository(session).position_rows(open_only=open_only, limit=limit)
+            return [
+                PositionOverview(
+                    entry=_live_order(entry),
+                    position=LivePosition.model_validate(
+                        position, from_attributes=True, strict=False
+                    ),
+                    approval=None
+                    if approval is None
+                    else LiveApproval.model_validate(approval, from_attributes=True, strict=False),
+                    stop=None if stop is None else _live_order(stop),
+                )
+                for position, entry, approval, stop in rows
+            ]
 
     async def create_proposal(self, proposal: LiveProposal) -> tuple[LiveProposal, bool]:
         """Store a pending proposal. Returns the stored proposal and whether it is new.

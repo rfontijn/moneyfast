@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.infrastructure.persistence.live_records import (
     LiveApprovalRecord,
@@ -215,6 +216,41 @@ class LiveRepository:
             .filter_by(order_id=order_id, resolved_at=None)
             .order_by(LiveIncidentRecord.id)
             .with_for_update()
+        )
+        return list(rows)
+
+    async def position_rows(
+        self, *, open_only: bool, limit: int
+    ) -> list[
+        tuple[
+            LivePositionRecord, LiveOrderRecord, LiveApprovalRecord | None, LiveOrderRecord | None
+        ]
+    ]:
+        """Positions, newest entry first, with their entry, approval and protective stop."""
+        stop = aliased(LiveOrderRecord)
+        query = (
+            select(LivePositionRecord, LiveOrderRecord, LiveApprovalRecord, stop)
+            .join(LiveOrderRecord, LiveOrderRecord.id == LivePositionRecord.entry_id)
+            .outerjoin(
+                LiveApprovalRecord,
+                LiveApprovalRecord.proposal_hash == LiveOrderRecord.approval_hash,
+            )
+            .outerjoin(stop, stop.entry_id == LiveOrderRecord.id)
+        )
+        if open_only:
+            query = query.where(LivePositionRecord.status != PositionStatus.CLOSED.value)
+        rows = await self.session.execute(
+            query.order_by(LiveOrderRecord.created_at.desc(), LiveOrderRecord.id).limit(limit)
+        )
+        return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+    async def proposals(self, *, pending_only: bool, limit: int) -> list[LiveProposalRecord]:
+        """Proposals, newest first."""
+        query = select(LiveProposalRecord)
+        if pending_only:
+            query = query.filter_by(status="pending")
+        rows = await self.session.scalars(
+            query.order_by(LiveProposalRecord.created_at.desc(), LiveProposalRecord.id).limit(limit)
         )
         return list(rows)
 

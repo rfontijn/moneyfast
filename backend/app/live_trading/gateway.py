@@ -35,6 +35,7 @@ from app.live_trading.models import (
     LiveMarketTerms,
     LivePortfolio,
     LiveTradingState,
+    PositionOverview,
     ReconciliationIncident,
     TradingStatus,
 )
@@ -69,6 +70,8 @@ logger = logging.getLogger(__name__)
 
 # The approve request submits at once; the approval only has to outlive that request.
 APPROVAL_VALIDITY: Final = timedelta(seconds=30)
+# The most rows one operator overview returns; the newest come first.
+OVERVIEW_LIMIT: Final = 100
 
 
 class LiveInputsUnavailableError(Exception):
@@ -105,6 +108,10 @@ class OperatorLedger(Protocol):
     async def proposal(self, proposal_id: UUID) -> LiveProposal | None: ...
 
     async def cancel_proposal(self, proposal_id: UUID, now: datetime) -> LiveProposal: ...
+
+    async def proposals(self, *, pending_only: bool, limit: int) -> list[LiveProposal]: ...
+
+    async def positions(self, *, open_only: bool, limit: int) -> list[PositionOverview]: ...
 
     async def incidents(self, *, open_only: bool) -> list[ReconciliationIncident]: ...
 
@@ -309,6 +316,14 @@ class LiveGateway:
     async def disable(self) -> LiveTradingState:
         """Emergency stop: no new entries. Never cancels, sells or removes protection."""
         return await self._ledger.set_state(TradingStatus.DISABLED)
+
+    async def proposals(self, *, pending_only: bool) -> list[LiveProposal]:
+        """Read only: the newest proposals, for the operator overview."""
+        return await self._ledger.proposals(pending_only=pending_only, limit=OVERVIEW_LIMIT)
+
+    async def positions(self, *, open_only: bool) -> list[PositionOverview]:
+        """Read only: the newest positions with their single protective stop."""
+        return await self._ledger.positions(open_only=open_only, limit=OVERVIEW_LIMIT)
 
     async def incidents(self, *, open_only: bool) -> list[ReconciliationIncident]:
         return await self._ledger.incidents(open_only=open_only)

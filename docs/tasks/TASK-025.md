@@ -1,6 +1,6 @@
 # TASK-025 - Live uitvoering met expliciete goedkeuring
 
-Status: ontwerp vastgesteld; uitvoering via 025B–025F, D0 afgerond: GO voor de bouw van 025D1/025D2, live pas na 025E.
+Status: ontwerp vastgesteld; uitvoering via 025B–025F2, D0 afgerond: GO voor de bouw van 025D1/025D2, live pas na 025E.
 
 ## Besluiten
 
@@ -55,4 +55,5 @@ gedrag na een onzekere submit vóórdat er een exchangeadapter orders mag sturen
 | [025D2](./TASK-025D2.md) | Beperkte Bitvavo-schrijfadapter en contracttests; standaard uit | 025D1 |
 | [025E1](./TASK-025E1.md) | Live-API, voorstel en expliciete goedkeuring, inschakelen, noodstop en handmatige vrijgave | 025D2 |
 | [025E2](./TASK-025E2.md) | Live-worker: startup-recovery, reconciliatie en de ene stop na de fill | 025E1 |
-| 025F | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025E2, 019 |
+| [025F1](./TASK-025F1.md) | Alleen-lezen operatoroverzichten: voorstellen en posities met stop en deadline | 025E2 |
+| 025F2 | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025F1, 019 |

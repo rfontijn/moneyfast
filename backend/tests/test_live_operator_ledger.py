@@ -329,6 +329,51 @@ async def test_a_profitable_close_never_offsets_the_daily_loss(live_database: Se
     assert await ledger.daily_loss(NOW) == D("0")
 
 
+# Operator overviews (TASK-025F1).
+
+
+@pytest.mark.asyncio
+async def test_pending_proposal_overview_is_newest_first(live_database: Sessions) -> None:
+    ledger = LiveTradingLedger(live_database, fixed_clock)
+    earlier, earliest = NOW - timedelta(minutes=1), NOW - timedelta(minutes=2)
+    older = proposal_for(*terms(), created_at=earlier, risk_evaluated_at=earlier)
+    newer = proposal_for(*terms())
+    cancelled = proposal_for(*terms(), created_at=earliest, risk_evaluated_at=earliest)
+    for proposal in (older, newer, cancelled):
+        await ledger.create_proposal(proposal)
+    await ledger.cancel_proposal(cancelled.id, NOW)
+    pending = await ledger.proposals(pending_only=True, limit=10)
+    assert [item.id for item in pending] == [newer.id, older.id]
+    everything = await ledger.proposals(pending_only=False, limit=10)
+    assert [item.id for item in everything] == [newer.id, older.id, cancelled.id]
+    assert [item.id for item in await ledger.proposals(pending_only=False, limit=1)] == [newer.id]
+
+
+@pytest.mark.asyncio
+async def test_position_overview_follows_the_single_stop_until_close(
+    live_database: Sessions,
+) -> None:
+    ledger, entry, approval = await filled_entry(live_database)
+    [unprotected] = await ledger.positions(open_only=True, limit=10)
+    assert unprotected.entry.id == entry.id and unprotected.stop is None
+    assert unprotected.approval is not None
+    assert unprotected.approval.proposal_hash == approval.proposal_hash
+    assert unprotected.approval.protection_deadline == approval.protection_deadline
+    assert (unprotected.position.net_base, unprotected.position.cost_quote) == (D("1"), D("60"))
+
+    stop = await submitted_stop(ledger, entry, approval)
+    await snapshot(ledger, stop, ExchangeStatus.AWAITING_TRIGGER)
+    [protected] = await ledger.positions(open_only=True, limit=10)
+    assert protected.stop is not None and protected.stop.id == stop.id
+    assert protected.stop.status is OrderStatus.OPEN
+
+    await ledger.record_fill(stop_fill("1"), NOW)
+    await snapshot(ledger, stop, ExchangeStatus.FILLED, "1", fee="0", currency="EUR")
+    assert await ledger.positions(open_only=True, limit=10) == []
+    [closed] = await ledger.positions(open_only=False, limit=10)
+    assert closed.entry.id == entry.id and closed.stop is not None
+
+
 # Manual release of an unknown order (B-08).
 
 

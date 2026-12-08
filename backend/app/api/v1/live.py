@@ -31,7 +31,12 @@ from app.live_trading.gateway import (
     LiveProposalStateError,
 )
 from app.live_trading.models import (
+    ExchangeStatus,
     IncidentType,
+    LiveOrder,
+    OrderStatus,
+    PositionOverview,
+    PositionStatus,
     Reason,
     ReconciliationIncident,
     TradingStatus,
@@ -250,6 +255,70 @@ class IncidentView(BaseModel):
         return cls.model_validate(incident.model_dump(exclude={"severity"}))
 
 
+class StopView(BaseModel):
+    order_id: UUID
+    status: OrderStatus
+    exchange_status: ExchangeStatus | None
+    amount: Decimal
+    trigger_price: Decimal | None
+
+    @classmethod
+    def of(cls, stop: LiveOrder) -> "StopView":
+        return cls(
+            order_id=stop.id,
+            status=stop.status,
+            exchange_status=stop.exchange_status,
+            amount=stop.amount,
+            trigger_price=stop.trigger_price,
+        )
+
+
+class PositionView(BaseModel):
+    entry_id: UUID
+    market: str
+    status: PositionStatus
+    net_base: Decimal
+    cost_quote: Decimal
+    protected_base: Decimal
+    entry_status: OrderStatus
+    entry_exchange_status: ExchangeStatus | None
+    opened_at: UtcDatetime
+    approved_at: UtcDatetime | None
+    stop_trigger: Decimal | None
+    take_profit: Decimal | None
+    protection_deadline: UtcDatetime | None
+    stop: StopView | None
+    # An open position that never got its stop by the deadline (or has no deadline at all).
+    protection_overdue: bool
+
+    @classmethod
+    def of(cls, item: PositionOverview, now: UtcDatetime) -> "PositionView":
+        entry, position, approval = item.entry, item.position, item.approval
+        deadline = None if approval is None else approval.protection_deadline
+        unprotected = (
+            item.stop is None
+            and position.net_base > 0
+            and position.status is not PositionStatus.CLOSED
+        )
+        return cls(
+            entry_id=entry.id,
+            market=entry.market,
+            status=position.status,
+            net_base=position.net_base,
+            cost_quote=position.cost_quote,
+            protected_base=position.protected_base,
+            entry_status=entry.status,
+            entry_exchange_status=entry.exchange_status,
+            opened_at=entry.created_at,
+            approved_at=None if approval is None else approval.approved_at,
+            stop_trigger=None if approval is None else approval.stop_trigger,
+            take_profit=None if approval is None else approval.take_profit,
+            protection_deadline=deadline,
+            stop=None if item.stop is None else StopView.of(item.stop),
+            protection_overdue=unprotected and (deadline is None or now >= deadline),
+        )
+
+
 async def _no_body(request: Request) -> None:
     if await request.body():
         raise HTTPException(422, detail={"code": "body_not_allowed"})
@@ -269,6 +338,17 @@ async def create_proposal(
         raise HTTPException(422, detail={"code": "creation_rejected", "reasons": result.reasons})
     response.status_code = 201 if result.created else 200
     return ProposalView.of(result.proposal, gateway.now())
+
+
+@router.get("/proposals", response_model=list[ProposalView])
+async def list_proposals(
+    gateway: Gateway, pending_only: Annotated[bool, Query()] = True
+) -> list[ProposalView]:
+    """The newest proposals; pending ones include those that expired since."""
+    now = gateway.now()
+    return [
+        ProposalView.of(item, now) for item in await gateway.proposals(pending_only=pending_only)
+    ]
 
 
 @router.get("/proposals/{proposal_id}", response_model=ProposalView)
@@ -319,6 +399,15 @@ async def disable(request: Request, gateway: Gateway) -> StateView:
     await _no_body(request)
     await gateway.disable()
     return await get_state(gateway)
+
+
+@router.get("/positions", response_model=list[PositionView])
+async def list_positions(
+    gateway: Gateway, open_only: Annotated[bool, Query()] = True
+) -> list[PositionView]:
+    """Read only: the newest positions with their protective stop and protection deadline."""
+    now = gateway.now()
+    return [PositionView.of(item, now) for item in await gateway.positions(open_only=open_only)]
 
 
 @router.get("/incidents", response_model=list[IncidentView])

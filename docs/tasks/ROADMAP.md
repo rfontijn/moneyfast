@@ -35,7 +35,7 @@
 | TASK-023 | Historische candles ophalen bij Bitvavo | – | Afgerond en gecommit |
 | TASK-024A | Backend: backtest-jobs | 020, 021, 023 | Afgerond en gecommit |
 | TASK-024B | Blazor-pagina voor historische data en backtests | 022B, 023, 024A | Afgerond en gecommit |
-| TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld | 016, 017, 022 | Ontwerp vastgesteld; uitvoering via 025B–025F |
+| TASK-025 | Live uitvoering met expliciete goedkeuring per trade, standaard uitgeschakeld | 016, 017, 022 | Ontwerp vastgesteld; uitvoering via 025B–025F2 |
 | TASK-025B | Live-domein en aparte live-administratie: allocatiebewaking (harde EUR-cap), fill-ledger, incidenten en blokkade; geen exchange | 016, 017 | Afgerond en gecommit |
 | TASK-025C1 | Bitvavo read-only orderreconciliatie via Get order; geen orderplaatsing | 025B | Afgerond en gecommit |
 | TASK-025C2 | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 | Afgerond en gecommit |
@@ -44,6 +44,7 @@
 | [TASK-025D1](./TASK-025D1.md) | Offline orderorkestratie met fake exchange: statusmachine, risk-/approvalbinding, numeriek operatorId, EUR-100-gate, één protective attempt, C2-single-source | 025D0 | Geïmplementeerd; CI groen |
 | [TASK-025D2](./TASK-025D2.md) | Beperkte Bitvavo-schrijfadapter `POST /v2/order` (FOK-limit-entry en één stopLoss zonder codGroupId), contracttests, standaard uit | 025D1 | Geïmplementeerd; CI groen |
 | [TASK-025E1](./TASK-025E1.md) | Live-API: configuratie, operatortoken, voorstellen (`live_proposals`), goedkeuring per trade, inschakelen, noodstop, incidenten en handmatige vrijgave; LIVE standaard uit | 025D2 | Geïmplementeerd; CI groen |
-| [TASK-025E2](./TASK-025E2.md) | Live-worker: startup-recovery, C1/C3-reconciliatie, periodieke C2 en automatisch plaatsen van de ene stop na de fill; `LIVE_TRADING_MARKETS` | 025E1 | Geïmplementeerd; nog niet gecommit |
-| TASK-025F | Blazor-operatorscherm voor live voorstellen, posities, incidenten en noodstop | 025E2, 019 | Gepland |
+| [TASK-025E2](./TASK-025E2.md) | Live-worker: startup-recovery, C1/C3-reconciliatie, periodieke C2 en automatisch plaatsen van de ene stop na de fill; `LIVE_TRADING_MARKETS` | 025E1 | Geïmplementeerd; CI groen |
+| [TASK-025F1](./TASK-025F1.md) | Backend: alleen-lezen operatoroverzichten voor live voorstellen en posities met de ene stop en de beschermingsdeadline | 025E2 | Geïmplementeerd; nog niet gecommit |
+| TASK-025F2 | Blazor-operatorscherm voor live voorstellen, posities, incidenten en noodstop | 025F1, 019 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

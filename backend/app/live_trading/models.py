@@ -326,6 +326,16 @@ class ProtectionView(DomainModel):
     fills_settled: bool
 
 
+class PositionOverview(DomainModel):
+    """Read only: one live position with its entry, approval and single protective stop."""
+
+    entry: LiveOrder
+    position: LivePosition
+    # ``None`` only for an entry whose approval record is missing, which the ledger refuses.
+    approval: LiveApproval | None
+    stop: LiveOrder | None
+
+
 class ReconciliationIncident(DomainModel):
     id: UUID
     kind: IncidentType

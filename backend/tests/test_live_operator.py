@@ -18,6 +18,8 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr, ValidationError
+from test_live_ledger import NOW as LEDGER_NOW
+from test_live_ledger import terms as ledger_terms
 from test_paper_trading_service import PROPOSAL_ID, T0, make_limits, make_market
 
 from app.application import create_app
@@ -38,11 +40,18 @@ from app.live_trading.gateway import (
     LiveProposalStateError,
 )
 from app.live_trading.models import (
+    ExchangeStatus,
     IncidentType,
     LiveAllocationPolicy,
     LiveMarketTerms,
+    LiveOrder,
     LivePortfolio,
+    LivePosition,
     LiveTradingState,
+    OrderRole,
+    OrderStatus,
+    PositionOverview,
+    PositionStatus,
     ReconciliationIncident,
     TradingStatus,
     TriggerReference,
@@ -232,12 +241,13 @@ def test_proposal_terms_must_bracket_the_limit() -> None:
 
 @dataclass
 class FakeOperatorLedger:
-    proposals: dict[UUID, LiveProposal] = field(default_factory=dict)
+    stored: dict[UUID, LiveProposal] = field(default_factory=dict)
     figures: LivePortfolio = field(default_factory=portfolio)
     trading: LiveTradingState = field(default_factory=LiveTradingState)
     policy: LiveAllocationPolicy | None = None
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     incident_list: list[ReconciliationIncident] = field(default_factory=list)
+    position_list: list[PositionOverview] = field(default_factory=list)
 
     async def state(self) -> LiveTradingState:
         return self.trading
@@ -260,21 +270,32 @@ class FakeOperatorLedger:
 
     async def create_proposal(self, proposal: LiveProposal) -> tuple[LiveProposal, bool]:
         self.calls.append(("create_proposal", proposal.id))
-        self.proposals[proposal.id] = proposal
+        self.stored[proposal.id] = proposal
         return proposal, True
 
     async def proposal(self, proposal_id: UUID) -> LiveProposal | None:
-        return self.proposals.get(proposal_id)
+        return self.stored.get(proposal_id)
 
     async def cancel_proposal(self, proposal_id: UUID, now: datetime) -> LiveProposal:
-        proposal = self.proposals.get(proposal_id)
+        proposal = self.stored.get(proposal_id)
         if proposal is None:
             raise LiveProposalNotFoundError("live proposal not found")
         cancelled = proposal.model_copy(
             update={"status": LiveProposalStatus.CANCELLED, "updated_at": now}
         )
-        self.proposals[proposal_id] = cancelled
+        self.stored[proposal_id] = cancelled
         return cancelled
+
+    async def proposals(self, *, pending_only: bool, limit: int) -> list[LiveProposal]:
+        self.calls.append(("proposals", pending_only, limit))
+        newest = sorted(self.stored.values(), key=lambda item: item.created_at, reverse=True)
+        return [
+            item for item in newest if not pending_only or item.status is LiveProposalStatus.PENDING
+        ][:limit]
+
+    async def positions(self, *, open_only: bool, limit: int) -> list[PositionOverview]:
+        self.calls.append(("positions", open_only, limit))
+        return self.position_list[:limit]
 
     async def incidents(self, *, open_only: bool) -> list[ReconciliationIncident]:
         return [i for i in self.incident_list if not open_only or i.resolved_at is None]
@@ -402,7 +423,7 @@ async def test_rejected_creation_stores_nothing(figures: LivePortfolio, reason: 
     h.ledger.figures = figures
     result = await h.gateway.create(PROPOSAL_ID, KEY)
     assert result.proposal is None and reason in result.reasons
-    assert not h.ledger.proposals
+    assert not h.ledger.stored
 
 
 @pytest.mark.asyncio
@@ -426,7 +447,7 @@ async def test_unknown_signal_policy_and_market_terms_fail_closed() -> None:
     h.terms.market_terms.return_value = live_terms(at=T0 - timedelta(seconds=61))
     with pytest.raises(LiveInputsUnavailableError, match="market_terms_stale"):
         await h.gateway.create(PROPOSAL_ID, KEY)
-    assert not h.ledger.proposals
+    assert not h.ledger.stored
 
 
 @pytest.mark.asyncio
@@ -642,6 +663,8 @@ async def test_default_off_has_no_live_routes_or_providers(
         ("post", "/arm"),
         ("post", "/disable"),
         ("get", "/incidents"),
+        ("get", "/proposals"),
+        ("get", "/positions"),
         ("get", "/does-not-exist"),
     ],
 )
@@ -767,6 +790,136 @@ async def test_state_arm_and_emergency_stop(client: AsyncClient, live_harness: H
     live_harness.execution.submit_entry.assert_not_awaited()
     live_harness.execution.require_open.side_effect = LiveSubmissionClosedError("closed")
     assert (await client.get(f"{ROOT}/state")).json()["submission_open"] is False
+
+
+@pytest.mark.asyncio
+async def test_proposal_overview_lists_newest_first_with_derived_expiry(
+    client: AsyncClient, live_harness: Harness
+) -> None:
+    assert (await client.post(f"{ROOT}/proposals", json=create_body())).status_code == 201
+    stored = live_harness.ledger.stored[PROPOSAL_ID]
+    older = stored.model_copy(
+        update={
+            "id": uuid4(),
+            "status": LiveProposalStatus.CANCELLED,
+            "created_at": T0 - timedelta(minutes=5),
+        }
+    )
+    live_harness.ledger.stored[older.id] = older
+    pending = await client.get(f"{ROOT}/proposals")
+    assert pending.status_code == 200
+    assert pending.headers["cache-control"] == "no-store"
+    assert [item["proposal_id"] for item in pending.json()] == [str(PROPOSAL_ID)]
+    everything = await client.get(f"{ROOT}/proposals", params={"pending_only": "false"})
+    assert [item["proposal_id"] for item in everything.json()] == [
+        str(PROPOSAL_ID),
+        str(older.id),
+    ]
+    assert ("proposals", True, 100) in live_harness.ledger.calls
+    live_harness.now = T0 + limits.PROPOSAL_MAX_AGE
+    assert (await client.get(f"{ROOT}/proposals")).json()[0]["status"] == "expired"
+    live_harness.execution.submit_entry.assert_not_awaited()
+
+
+def overview(
+    *,
+    stop_status: OrderStatus | None = None,
+    net_base: str = "1",
+    status: PositionStatus = PositionStatus.OPEN,
+    with_approval: bool = True,
+) -> PositionOverview:
+    approval, spec = ledger_terms()
+    entry = LiveOrder(
+        id=spec.id,
+        client_order_id=spec.client_order_id,
+        market=spec.market,
+        role=OrderRole.ENTRY,
+        side="buy",
+        order_type="limit",
+        time_in_force="FOK",
+        amount=spec.amount,
+        limit_price=spec.limit_price,
+        approval_hash=approval.proposal_hash,
+        status=OrderStatus.FILLED,
+        exchange_status=ExchangeStatus.FILLED,
+        created_at=LEDGER_NOW,
+        updated_at=LEDGER_NOW,
+    )
+    stop = None
+    if stop_status is not None:
+        stop = LiveOrder(
+            id=uuid4(),
+            client_order_id=uuid4(),
+            market=spec.market,
+            role=OrderRole.PROTECTIVE_STOP,
+            side="sell",
+            order_type="stop_loss",
+            amount=D(net_base),
+            trigger_price=approval.stop_trigger,
+            trigger_reference=approval.trigger_reference,
+            entry_id=entry.id,
+            status=stop_status,
+            exchange_status=ExchangeStatus.AWAITING_TRIGGER,
+            created_at=LEDGER_NOW,
+            updated_at=LEDGER_NOW,
+        )
+    return PositionOverview(
+        entry=entry,
+        position=LivePosition(
+            entry_id=entry.id,
+            net_base=D(net_base),
+            cost_quote=D("60"),
+            protected_base=D(net_base) if stop_status is OrderStatus.OPEN else D("0"),
+            status=status,
+        ),
+        approval=approval if with_approval else None,
+        stop=stop,
+    )
+
+
+@pytest.mark.asyncio
+async def test_position_overview_shows_the_stop_and_an_overdue_protection(
+    client: AsyncClient, live_harness: Harness
+) -> None:
+    protected = overview(stop_status=OrderStatus.OPEN)
+    unprotected = overview()
+    closed = overview(net_base="0", status=PositionStatus.CLOSED)
+    orphan = overview(with_approval=False)
+    live_harness.ledger.position_list = [protected, unprotected, closed, orphan]
+    deadline = unprotected.approval.protection_deadline if unprotected.approval else None
+    assert deadline is not None
+
+    live_harness.now = deadline - timedelta(seconds=1)
+    early = (await client.get(f"{ROOT}/positions")).json()
+    assert [item["protection_overdue"] for item in early] == [False, False, False, True]
+    first = early[0]
+    assert (first["entry_id"], first["market"], first["status"]) == (
+        str(protected.entry.id),
+        "BTC-EUR",
+        "open",
+    )
+    assert (D(first["net_base"]), D(first["cost_quote"]), D(first["protected_base"])) == (
+        D("1"),
+        D("60"),
+        D("1"),
+    )
+    assert first["entry_status"] == "filled" and first["entry_exchange_status"] == "filled"
+    assert (D(first["stop_trigger"]), D(first["take_profit"])) == (D("50"), D("70"))
+    assert first["stop"]["order_id"] == str(protected.stop.id if protected.stop else None)
+    assert (first["stop"]["status"], first["stop"]["exchange_status"]) == (
+        "open",
+        "awaiting_trigger",
+    )
+    assert early[1]["stop"] is None
+    assert early[3]["protection_deadline"] is None and early[3]["approved_at"] is None
+
+    live_harness.now = deadline
+    late = await client.get(f"{ROOT}/positions", params={"open_only": "false"})
+    assert late.headers["cache-control"] == "no-store"
+    assert [item["protection_overdue"] for item in late.json()] == [False, True, False, True]
+    assert ("positions", True, 100) in live_harness.ledger.calls
+    assert ("positions", False, 100) in live_harness.ledger.calls
+    live_harness.execution.submit_entry.assert_not_awaited()
 
 
 @pytest.mark.asyncio

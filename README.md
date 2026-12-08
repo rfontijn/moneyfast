@@ -50,6 +50,17 @@ docker compose up --build
 docker compose down
 ```
 
+On Windows, `scripts/dev.ps1` combines these steps. It creates a missing `.env`
+with a generated PostgreSQL user and password, builds and starts all services,
+waits until they are healthy and applies the Alembic migrations. It never reads
+or changes an existing `.env`. Use `-Runtime` for the images without development
+mounts:
+
+```powershell
+.\scripts\dev.ps1            # build, start, migrate
+.\scripts\dev.ps1 logs       # also: status, migrate, restart, down
+```
+
 Run the shutdown command in another terminal after stopping the foreground
 process, or add `-d` to the startup command to run in the background. The
 database named volume survives `docker compose down`. PostgreSQL initializes

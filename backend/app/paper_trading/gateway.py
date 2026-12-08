@@ -110,49 +110,76 @@ class PaperGateway:
         )
 
     async def _market(self, signal: Signal) -> PaperMarketSnapshot:
-        if signal.source != self._source or self._rules.source != signal.source:
-            raise PaperInputsUnavailableError("source_unavailable")
-        instrument = await self._store.get_instrument(signal.instrument_id)
-        mapping = await self._store.get_mapping(signal.instrument_id, signal.source)
-        if (
-            instrument is None
-            or mapping is None
-            or instrument.id != signal.instrument_id
-            or mapping.instrument_id != signal.instrument_id
-            or mapping.source != signal.source
-            or instrument.market_type is not MarketType.CRYPTO_SPOT
-        ):
-            raise PaperInputsUnavailableError("market_binding")
-        try:
-            async with asyncio.timeout(self._timeout):
-                ticker = await self._quotes.get_quote(instrument, mapping)
-                rules = await self._rules.get_trading_rules(instrument.id)
-                fees = await self._fees.get_account_fees(mapping, instrument.quote_asset)
-        except TimeoutError:
-            raise PaperInputsUnavailableError("provider_timeout") from None
-        except TradingRulesUnavailableError:
-            raise PaperInputsUnavailableError("rules_unavailable") from None
-        # A mapping modified while providers were running must not silently change markets.
-        if await self._store.get_mapping(instrument.id, signal.source) != mapping:
-            raise PaperInputsUnavailableError("mapping_changed")
-        if (
-            ticker.instrument_id != instrument.id
-            or ticker.source != signal.source
-            or rules.instrument_id != instrument.id
-            or rules.source != signal.source
-            or fees.mapping != mapping
-            or fees.rates.source != signal.source
-            or fees.rates.origin is not FeeRateOrigin.ACCOUNT
-            or fees.rates.taker_fee_rate is None
-            or ticker.best_bid is None
-            or ticker.best_ask is None
-        ):
-            raise PaperInputsUnavailableError("snapshot_binding")
-        return PaperMarketSnapshot(
-            signal=signal,
-            instrument=instrument,
-            ticker=ticker,
-            trading_rules=rules,
-            fee_rates=fees.rates,
-            evaluated_at=_UTC.validate_python(self._clock(), strict=True),
+        return await observe_market(
+            signal,
+            store=self._store,
+            quotes=self._quotes,
+            fees=self._fees,
+            rules=self._rules,
+            source=self._source,
+            timeout_seconds=self._timeout,
+            clock=self._clock,
         )
+
+
+async def observe_market(
+    signal: Signal,
+    *,
+    store: PaperInputStore,
+    quotes: QuoteProvider,
+    fees: AccountFeesProvider,
+    rules: TradingRulesProvider,
+    source: str,
+    timeout_seconds: float,
+    clock: ServerClock,
+) -> PaperMarketSnapshot:
+    """Read one bound, current market snapshot for ``signal``; raise when untrustworthy.
+
+    Shared by the paper and live gateways (TASK-025E1). It only reads.
+    """
+    if signal.source != source or rules.source != signal.source:
+        raise PaperInputsUnavailableError("source_unavailable")
+    instrument = await store.get_instrument(signal.instrument_id)
+    mapping = await store.get_mapping(signal.instrument_id, signal.source)
+    if (
+        instrument is None
+        or mapping is None
+        or instrument.id != signal.instrument_id
+        or mapping.instrument_id != signal.instrument_id
+        or mapping.source != signal.source
+        or instrument.market_type is not MarketType.CRYPTO_SPOT
+    ):
+        raise PaperInputsUnavailableError("market_binding")
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            ticker = await quotes.get_quote(instrument, mapping)
+            trading_rules = await rules.get_trading_rules(instrument.id)
+            account_fees = await fees.get_account_fees(mapping, instrument.quote_asset)
+    except TimeoutError:
+        raise PaperInputsUnavailableError("provider_timeout") from None
+    except TradingRulesUnavailableError:
+        raise PaperInputsUnavailableError("rules_unavailable") from None
+    # A mapping modified while providers were running must not silently change markets.
+    if await store.get_mapping(instrument.id, signal.source) != mapping:
+        raise PaperInputsUnavailableError("mapping_changed")
+    if (
+        ticker.instrument_id != instrument.id
+        or ticker.source != signal.source
+        or trading_rules.instrument_id != instrument.id
+        or trading_rules.source != signal.source
+        or account_fees.mapping != mapping
+        or account_fees.rates.source != signal.source
+        or account_fees.rates.origin is not FeeRateOrigin.ACCOUNT
+        or account_fees.rates.taker_fee_rate is None
+        or ticker.best_bid is None
+        or ticker.best_ask is None
+    ):
+        raise PaperInputsUnavailableError("snapshot_binding")
+    return PaperMarketSnapshot(
+        signal=signal,
+        instrument=instrument,
+        ticker=ticker,
+        trading_rules=trading_rules,
+        fee_rates=account_fees.rates,
+        evaluated_at=_UTC.validate_python(clock(), strict=True),
+    )

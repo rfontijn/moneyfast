@@ -52,6 +52,10 @@ class LiveExecutionError(ValueError):
     """The execution gate or the submission preconditions refuse the request. No write."""
 
 
+class LiveSubmissionClosedError(LiveExecutionError):
+    """The code gate or the live configuration keeps order submission closed. No write."""
+
+
 class LiveExecutionConfig(DomainModel):
     """Explicit live configuration. Disabled unless set otherwise."""
 
@@ -73,6 +77,7 @@ class ExecutionLedger(Protocol):
         *,
         risk_hash: str | None = None,
         required_cap: Decimal | None = None,
+        proposal_id: UUID | None = None,
     ) -> LiveOrder: ...
 
     async def protection_view(self, entry_id: UUID) -> ProtectionView | None: ...
@@ -140,22 +145,31 @@ class LiveExecutionService:
     def _now(self) -> datetime:
         return _UTC.validate_python(self._clock(), strict=True)
 
-    def _require_gate(self) -> None:
+    def require_open(self) -> None:
+        """Raise ``LiveSubmissionClosedError`` unless order submission may happen at all."""
         # Read at call time: only a reviewed code change can open the gate.
         if not limits.LIVE_ORDER_SUBMISSION_VERIFIED:
-            raise LiveExecutionError("live order submission is not verified")
+            raise LiveSubmissionClosedError("live order submission is not verified")
         if not self._config.enabled:
-            raise LiveExecutionError("live execution is not enabled")
+            raise LiveSubmissionClosedError("live execution is not enabled")
 
     async def recover(self) -> list[UUID]:
         """Startup recovery: every order left in ``submitting`` becomes unknown (B-08)."""
         return await self._ledger.recover_submitting(self._now())
 
     async def submit_entry(
-        self, approval: LiveApproval, spec: EntryOrderSpec, risk_input: RiskAssessmentInput
+        self,
+        approval: LiveApproval,
+        spec: EntryOrderSpec,
+        risk_input: RiskAssessmentInput,
+        *,
+        proposal_id: UUID | None = None,
     ) -> Submission:
-        """Place the single FOK limit entry of one approval, exactly once."""
-        self._require_gate()
+        """Place the single FOK limit entry of one approval, exactly once.
+
+        With ``proposal_id`` the ledger also binds the approval to that stored proposal.
+        """
+        self.require_open()
         now = self._now()
         if approval.operator_id != self._config.operator_id:
             raise LiveExecutionError("approval operatorId differs from the live configuration")
@@ -171,7 +185,12 @@ class LiveExecutionService:
         risk_hash = self._assess(approval, spec, risk_input, now)
 
         order = await self._ledger.reserve_entry(
-            approval, spec, now, risk_hash=risk_hash, required_cap=limits.LIVE_CAP_EUR
+            approval,
+            spec,
+            now,
+            risk_hash=risk_hash,
+            required_cap=limits.LIVE_CAP_EUR,
+            proposal_id=proposal_id,
         )
         await self._ledger.mark_submitting(order.id, self._now())
         placement = EntryPlacement(
@@ -189,7 +208,7 @@ class LiveExecutionService:
         Allowed while trading is blocked, also after a partially filled FOK entry. It never
         resolves an incident and never unblocks entries (B-14).
         """
-        self._require_gate()
+        self.require_open()
         view = await self._ledger.protection_view(entry_id)
         if view is None:
             raise LiveExecutionError("entry not found")

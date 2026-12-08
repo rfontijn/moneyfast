@@ -1,6 +1,6 @@
 # TASK-025D2 – Beperkte Bitvavo-schrijfadapter en contracttests
 
-Status: geïmplementeerd; nog niet gecommit.
+Status: geïmplementeerd; CI groen.
 
 Onderdeel van [TASK-025](./TASK-025.md). Levert de Bitvavo-implementaties van de poorten uit
 [TASK-025D1](./TASK-025D1.md): `ExchangeOrderWriter` en `MarketTermsProvider`. Er is geen

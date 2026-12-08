@@ -15,7 +15,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database import Base
@@ -87,7 +87,7 @@ class LiveOrderRecord(Base):
         UniqueConstraint("market", "exchange_order_id"),
         CheckConstraint(
             "status IN ('prepared', 'submitting', 'unknown', 'open', 'partially_filled', "
-            "'filled', 'canceled', 'expired', 'rejected')",
+            "'filled', 'canceled', 'expired', 'rejected', 'released')",
             name="status",
         ),
         CheckConstraint(
@@ -232,3 +232,60 @@ class LiveIncidentRecord(Base):
     opened_at: Mapped[datetime]
     resolved_at: Mapped[datetime | None]
     resolution_reason: Mapped[str | None] = mapped_column(String(256))
+
+
+class LiveProposalRecord(Base):
+    """A proposal for one live entry; at most one per stored signal (TASK-025E1)."""
+
+    __tablename__ = "live_proposals"
+    __table_args__ = (
+        UniqueConstraint(
+            "instrument_id",
+            "source",
+            "timeframe",
+            "candle_open_time",
+            "strategy_id",
+            "strategy_version",
+        ),
+        CheckConstraint(
+            "amount > 0 AND limit_price > 0 AND max_total_cost > 0 AND stop_trigger > 0 "
+            "AND stop_trigger < limit_price AND limit_price < take_profit "
+            "AND max_taker_fee_rate >= 0 AND max_taker_fee_rate < 1",
+            name="terms",
+        ),
+        CheckConstraint(
+            "risk_evaluated_at <= created_at AND created_at < expires_at "
+            "AND created_at <= updated_at",
+            name="times",
+        ),
+        CheckConstraint(
+            "(status IN ('pending', 'cancelled') AND entry_id IS NULL) OR "
+            "(status = 'approved' AND entry_id IS NOT NULL)",
+            name="status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    proposal_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    instrument_id: Mapped[UUID]
+    source: Mapped[str] = mapped_column(String(32))
+    timeframe: Mapped[str] = mapped_column(String(8))
+    candle_open_time: Mapped[datetime]
+    strategy_id: Mapped[str] = mapped_column(String(64))
+    strategy_version: Mapped[str] = mapped_column(String(32))
+    market: Mapped[str] = mapped_column(String(24))
+    amount: Mapped[Decimal]
+    limit_price: Mapped[Decimal]
+    max_total_cost: Mapped[Decimal]
+    stop_trigger: Mapped[Decimal]
+    trigger_reference: Mapped[str] = mapped_column(String(16))
+    take_profit: Mapped[Decimal]
+    max_taker_fee_rate: Mapped[Decimal]
+    risk_binding_hash: Mapped[str] = mapped_column(String(64))
+    risk_evaluated_at: Mapped[datetime]
+    assessment: Mapped[dict[str, object]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(16))
+    entry_id: Mapped[UUID | None] = mapped_column(ForeignKey("live_orders.id"), unique=True)
+    created_at: Mapped[datetime]
+    expires_at: Mapped[datetime]
+    updated_at: Mapped[datetime]

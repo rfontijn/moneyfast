@@ -26,6 +26,10 @@ MARKET_TERMS_MAX_AGE: Final = timedelta(seconds=60)
 APPROVAL_MAX_TTL: Final = timedelta(seconds=120)
 PROTECTION_MAX_WINDOW: Final = timedelta(minutes=30)
 
+# How long an operator may take to approve a stored live proposal (TASK-025E1). Approval
+# always repeats the risk assessment with fresh inputs; this only bounds stale proposals.
+PROPOSAL_MAX_AGE: Final = timedelta(minutes=2)
+
 # Only a parsed HTTP 400 with one of these Bitvavo error codes is a definitive rejection.
 # 205: invalid parameter value; 216: insufficient balance (TASK-025D0, S8 and B-12).
 DEFINITIVE_REJECTION_HTTP_STATUS: Final = 400

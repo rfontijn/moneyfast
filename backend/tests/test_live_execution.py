@@ -218,6 +218,7 @@ class FakeLedger:
         *,
         risk_hash: str | None = None,
         required_cap: Decimal | None = None,
+        proposal_id: UUID | None = None,
     ) -> LiveOrder:
         self.log.append("reserve_entry")
         self.risk_hash, self.required_cap = risk_hash, required_cap

@@ -55,6 +55,8 @@ class OrderStatus(StrEnum):
     EXPIRED = "expired"
     # Definitively rejected by the exchange (B-12); never linked to an exchange order.
     REJECTED = "rejected"
+    # An unknown order the operator confirmed never reached the exchange (TASK-025E1).
+    RELEASED = "released"
 
 
 class ExchangeStatus(StrEnum):
@@ -297,6 +299,20 @@ class AllocationReservation(DomainModel):
     reserved_quote: NonNegativeDecimal
     max_taker_fee_rate: FeeRate
     status: ReservationStatus
+
+
+class LivePortfolio(DomainModel):
+    """Read-only ledger figures for one live risk assessment, all in EUR.
+
+    ``available_quote`` is the remaining cap and may be negative. ``daily_loss`` sums the
+    realised losses of positions closed today (UTC) from REST fills; gains never offset it.
+    """
+
+    cap_quote: PositiveAmount
+    available_quote: FiniteDecimal
+    daily_loss: NonNegativeDecimal
+    open_positions: Annotated[int, Field(strict=True, ge=0)]
+    instrument_exposure: NonNegativeDecimal
 
 
 class ProtectionView(DomainModel):

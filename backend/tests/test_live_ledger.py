@@ -62,7 +62,7 @@ class Migration(ModuleType):
     def downgrade(self) -> None: ...
 
 
-LIVE_MIGRATIONS = ("0008_live_ledger.py", "0009_live_execution.py")
+LIVE_MIGRATIONS = ("0008_live_ledger.py", "0009_live_execution.py", "0010_live_operator.py")
 OPERATOR_ID = 7
 
 

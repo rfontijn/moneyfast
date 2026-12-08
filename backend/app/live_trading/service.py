@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.domain.market import TimeFrame
 from app.domain.market.values import UtcDatetime
 from app.infrastructure.persistence.live_records import (
     LiveApprovalRecord,
@@ -16,10 +17,12 @@ from app.infrastructure.persistence.live_records import (
     LiveOrderRecord,
     LivePolicyRecord,
     LivePositionRecord,
+    LiveProposalRecord,
     LiveReservationRecord,
     LiveStateRecord,
 )
 from app.infrastructure.persistence.live_repository import LiveRepository
+from app.live_trading.limits import LIVE_CAP_EUR
 from app.live_trading.models import (
     EntryOrderSpec,
     ExchangeStatus,
@@ -29,6 +32,7 @@ from app.live_trading.models import (
     LiveApproval,
     LiveFill,
     LiveOrder,
+    LivePortfolio,
     LivePosition,
     LiveTradingState,
     OrderRole,
@@ -40,7 +44,9 @@ from app.live_trading.models import (
     ReconciliationIncident,
     ReservationStatus,
     TradingStatus,
+    TriggerReference,
 )
+from app.live_trading.proposals import LiveProposal, LiveProposalStatus, ProposalTerms
 from app.live_trading.rules import (
     ZERO,
     accounting_context,
@@ -53,6 +59,8 @@ from app.live_trading.rules import (
     reconcile_fill,
     reported_quote_fee_covered,
 )
+from app.paper_trading.inputs import SignalKey
+from app.risk.models import RiskAssessment
 
 _UTC: TypeAdapter[datetime] = TypeAdapter(UtcDatetime)
 _REASON: TypeAdapter[str] = TypeAdapter(Reason)
@@ -61,6 +69,7 @@ _TERMINAL = {
     OrderStatus.CANCELED,
     OrderStatus.EXPIRED,
     OrderStatus.REJECTED,
+    OrderStatus.RELEASED,
 }
 # An entry that ended with some fills but not all: FOK may still do this (B-01).
 _PARTIAL_END = {OrderStatus.CANCELED, OrderStatus.EXPIRED}
@@ -89,6 +98,14 @@ _INCIDENT_TEXT = {
 
 class LiveLedgerError(ValueError):
     """The requested ledger operation violates an invariant."""
+
+
+class LiveProposalNotFoundError(LiveLedgerError):
+    """No live proposal has this ID."""
+
+
+class LiveProposalConflictError(LiveLedgerError):
+    """The proposal ID or its signal already belongs to another live proposal."""
 
 
 class LiveTradingLedger:
@@ -158,8 +175,13 @@ class LiveTradingLedger:
         *,
         risk_hash: str | None = None,
         required_cap: Decimal | None = None,
+        proposal_id: UUID | None = None,
     ) -> LiveOrder:
-        """Reserve the entry. ``required_cap`` demands exactly this policy under the lock."""
+        """Reserve the entry. ``required_cap`` demands exactly this policy under the lock.
+
+        With ``proposal_id``, the approval and order must match that pending, unexpired
+        proposal exactly; the proposal becomes approved in the same transaction.
+        """
         now = _UTC.validate_python(now, strict=True)
         async with self._transaction() as (repo, state, policy):
             # Judge the approval at the time the lock is held, not when the call started.
@@ -172,6 +194,13 @@ class LiveTradingLedger:
                 raise LiveLedgerError("approval has already been used")
             if await repo.identity_taken(order_spec.id, order_spec.client_order_id):
                 raise LiveLedgerError("live order identity has already been used")
+            proposal = None
+            if proposal_id is not None:
+                proposal = await repo.lock_proposal(proposal_id)
+                if proposal is None or not _approves(
+                    _proposal(proposal), approval, order_spec, now
+                ):
+                    raise LiveLedgerError("approval does not match a pending, unexpired proposal")
             positions, reservations = await repo.allocation()
             if not can_submit_entry(
                 self._state(state),
@@ -213,6 +242,10 @@ class LiveTradingLedger:
                     status=ReservationStatus.ACTIVE,
                 )
             )
+            if proposal is not None:
+                proposal.status = LiveProposalStatus.APPROVED.value
+                proposal.entry_id = order.id
+                proposal.updated_at = max(proposal.updated_at, now)
             return order
 
     async def register_protective_stop(self, order: LiveOrder, now: datetime) -> None:
@@ -330,6 +363,153 @@ class LiveTradingLedger:
         for order_id in order_ids:
             await self.mark_unknown(order_id, max(now, self._clock()))
         return order_ids
+
+    async def state(self) -> LiveTradingState:
+        """Read only: the current live trading state."""
+        async with self._sessions() as session:
+            row = await session.get(LiveStateRecord, 1)
+            if row is None:
+                raise LiveLedgerError("live state is missing")
+            return self._state(row)
+
+    async def incidents(self, *, open_only: bool) -> list[ReconciliationIncident]:
+        """Read only: incidents ordered by opening time; resolved ones stay recorded."""
+        async with self._sessions() as session:
+            return await LiveRepository(session).incidents(open_only=open_only)
+
+    async def create_proposal(self, proposal: LiveProposal) -> tuple[LiveProposal, bool]:
+        """Store a pending proposal. Returns the stored proposal and whether it is new.
+
+        Repeating the same proposal ID for the same signal returns the stored proposal. Any
+        other reuse of the ID or of the signal is a conflict: one proposal per signal.
+        """
+        if proposal.status is not LiveProposalStatus.PENDING:
+            raise LiveLedgerError("only a pending proposal can be stored")
+        async with self._transaction() as (repo, _, _):
+            existing = await repo.lock_proposal(proposal.id)
+            if existing is not None:
+                stored = _proposal(existing)
+                if stored.signal_key != proposal.signal_key:
+                    raise LiveProposalConflictError("proposal ID belongs to another signal")
+                return stored, False
+            if await repo.proposal_for_signal(proposal.signal_key) is not None:
+                raise LiveProposalConflictError("this signal already has a live proposal")
+            repo.session.add(_proposal_record(proposal))
+            return proposal, True
+
+    async def proposal(self, proposal_id: UUID) -> LiveProposal | None:
+        """Read only: one stored proposal."""
+        async with self._sessions() as session:
+            row = await session.get(LiveProposalRecord, proposal_id)
+            return None if row is None else _proposal(row)
+
+    async def cancel_proposal(self, proposal_id: UUID, now: datetime) -> LiveProposal:
+        """Cancel a pending proposal. Cancelling twice is harmless; approved stays approved."""
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, _, _):
+            row = await repo.lock_proposal(proposal_id)
+            if row is None:
+                raise LiveProposalNotFoundError("live proposal not found")
+            if row.status == LiveProposalStatus.APPROVED:
+                raise LiveLedgerError("an approved proposal cannot be cancelled")
+            if row.status == LiveProposalStatus.PENDING:
+                row.status = LiveProposalStatus.CANCELLED.value
+                row.updated_at = max(row.updated_at, self._now(now))
+            return _proposal(row)
+
+    async def portfolio(self, market: str, now: datetime) -> LivePortfolio:
+        """Read only: the ledger figures for a risk assessment of ``market`` at ``now``.
+
+        A missing policy counts as the fixed live cap. Reservations are re-checked under the
+        ledger lock when an entry is reserved; this read is advisory input only.
+        """
+        now = _UTC.validate_python(now, strict=True)
+        async with self._sessions() as session:
+            repo = LiveRepository(session)
+            row = await session.get(LivePolicyRecord, 1)
+            cap = LIVE_CAP_EUR if row is None else row.cap_quote
+            positions, reservations = await repo.allocation()
+            entries = {p.entry_id for p in positions} | {r.entry_id for r in reservations}
+            markets = await repo.entry_markets(entries)
+            daily_loss = await self._daily_loss(repo, now)
+            with localcontext(accounting_context()):
+                exposure = sum(
+                    (p.cost_quote for p in positions if markets.get(p.entry_id) == market), ZERO
+                ) + sum(
+                    (r.reserved_quote for r in reservations if markets.get(r.entry_id) == market),
+                    ZERO,
+                )
+                available = cap - allocated_quote(positions, reservations)
+            return LivePortfolio(
+                cap_quote=cap,
+                available_quote=available,
+                daily_loss=daily_loss,
+                open_positions=len(entries),
+                instrument_exposure=exposure,
+            )
+
+    async def daily_loss(self, now: datetime) -> Decimal:
+        """Read only: realised losses of positions closed on the UTC day of ``now``."""
+        now = _UTC.validate_python(now, strict=True)
+        async with self._sessions() as session:
+            return await self._daily_loss(LiveRepository(session), now)
+
+    @staticmethod
+    async def _daily_loss(repo: LiveRepository, now: datetime) -> Decimal:
+        """Entry cost minus stop proceeds after EUR fees, per position; only losses count.
+
+        Base-asset fees on a sale reduce the base sold, not the EUR proceeds. A position
+        counts on the day of any of its stop fills, so a close at midnight is never missed.
+        """
+        start = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        total = ZERO
+        for position in await repo.closed_positions_with_stop_fills_since(start):
+            fills = [
+                fill
+                for stop in await repo.stops(position.entry_id)
+                for fill in await repo.fills(stop)
+            ]
+            with localcontext(accounting_context()):
+                proceeds = sum((fill.amount * fill.price for fill in fills), ZERO) - _fees(
+                    fills, "EUR"
+                )
+                loss = position.cost_quote - proceeds
+                if loss > ZERO:
+                    total += loss
+        return total
+
+    async def release_unknown(self, order_id: UUID, reason: str, now: datetime) -> None:
+        """Release an unknown order the operator confirmed never reached the exchange (B-08).
+
+        Only an unknown order without exchange identity, status or fills qualifies. It becomes
+        ``released``; its unknown-submit incidents are resolved with ``reason`` and stay
+        recorded. Other incidents, the blocked state and trading status are left alone. A
+        released stop leaves its position unprotected, which keeps a protection incident open.
+        """
+        reason = _REASON.validate_python(reason, strict=True)
+        now = _UTC.validate_python(now, strict=True)
+        async with self._transaction() as (repo, state, policy):
+            now = self._now(now)
+            entry, order = await self._order(repo, order_id)
+            if (
+                order.status != OrderStatus.UNKNOWN
+                or order.exchange_order_id is not None
+                or order.exchange_status is not None
+                or order.totals_pending
+                or now < order.updated_at
+            ):
+                raise LiveLedgerError("only an unknown order without exchange state is released")
+            order.status = OrderStatus.RELEASED
+            order.updated_at = now
+            for incident in await repo.lock_open_incidents(order.id):
+                if incident.kind == IncidentType.UNKNOWN_SUBMIT and now >= incident.opened_at:
+                    incident.resolved_at = now
+                    incident.resolution_reason = reason
+            await repo.session.flush()
+            await self._reconcile_position(repo, state, policy, entry, now)
+            await repo.session.flush()
+            if state.status == TradingStatus.BLOCKED:
+                state.block_reasons = sorted({item.kind for item in await repo.open_incidents()})
 
     async def allocation_policy(self) -> LiveAllocationPolicy | None:
         """Read only: the current allocation policy."""
@@ -779,3 +959,82 @@ def _fees(fills: Sequence[LiveFill], currency: str) -> Decimal:
 
 def _live_order(row: LiveOrderRecord) -> LiveOrder:
     return LiveOrder.model_validate(row, from_attributes=True, strict=False)
+
+
+def _proposal(row: LiveProposalRecord) -> LiveProposal:
+    return LiveProposal(
+        id=row.id,
+        proposal_hash=row.proposal_hash,
+        signal_key=SignalKey(
+            instrument_id=row.instrument_id,
+            source=row.source,
+            timeframe=TimeFrame(row.timeframe),
+            candle_open_time=row.candle_open_time,
+            strategy_id=row.strategy_id,
+            strategy_version=row.strategy_version,
+        ),
+        terms=ProposalTerms(
+            market=row.market,
+            amount=row.amount,
+            limit_price=row.limit_price,
+            max_total_cost=row.max_total_cost,
+            stop_trigger=row.stop_trigger,
+            trigger_reference=TriggerReference(row.trigger_reference),
+            take_profit=row.take_profit,
+            max_taker_fee_rate=row.max_taker_fee_rate,
+        ),
+        risk_binding_hash=row.risk_binding_hash,
+        risk_evaluated_at=row.risk_evaluated_at,
+        assessment=RiskAssessment.model_validate(row.assessment, strict=False),
+        status=LiveProposalStatus(row.status),
+        entry_id=row.entry_id,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _proposal_record(proposal: LiveProposal) -> LiveProposalRecord:
+    key = proposal.signal_key
+    return LiveProposalRecord(
+        id=proposal.id,
+        proposal_hash=proposal.proposal_hash,
+        instrument_id=key.instrument_id,
+        source=key.source,
+        timeframe=key.timeframe.value,
+        candle_open_time=key.candle_open_time,
+        strategy_id=key.strategy_id,
+        strategy_version=key.strategy_version,
+        **proposal.terms.model_dump(),
+        risk_binding_hash=proposal.risk_binding_hash,
+        risk_evaluated_at=proposal.risk_evaluated_at,
+        assessment=proposal.assessment.model_dump(mode="json"),
+        status=proposal.status.value,
+        entry_id=proposal.entry_id,
+        created_at=proposal.created_at,
+        expires_at=proposal.expires_at,
+        updated_at=proposal.updated_at,
+    )
+
+
+def _approves(
+    proposal: LiveProposal, approval: LiveApproval, spec: EntryOrderSpec, now: datetime
+) -> bool:
+    """Whether the approval and order are exactly what this pending proposal offered."""
+    terms = proposal.terms
+    return (
+        proposal.status is LiveProposalStatus.PENDING
+        and now < proposal.expires_at
+        and proposal.matches(spec)
+        and approval.proposal_hash == proposal.proposal_hash
+        and approval.market == terms.market
+        and approval.amount == terms.amount
+        and approval.max_limit_price == terms.limit_price
+        and approval.max_total_cost == terms.max_total_cost
+        and approval.stop_trigger == terms.stop_trigger
+        and approval.trigger_reference == terms.trigger_reference
+        and approval.take_profit == terms.take_profit
+        and approval.max_protect_base == terms.amount
+        and approval.risk_binding_hash == proposal.risk_binding_hash
+        and approval.risk_evaluated_at == proposal.risk_evaluated_at
+    )

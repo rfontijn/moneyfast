@@ -53,5 +53,6 @@ gedrag na een onzekere submit vóórdat er een exchangeadapter orders mag sturen
 | [025D0](./TASK-025D0.md) | Go/no-go-besluit, bewijs-/blockermatrix en besluiten B-01–B-14; geen orderuitvoering | 025B, 025C1, 025C2, 025C3 |
 | [025D1](./TASK-025D1.md) | Offline orkestratie, statusmachine en ledgeraanvullingen met fake exchange | 025D0 |
 | [025D2](./TASK-025D2.md) | Beperkte Bitvavo-schrijfadapter en contracttests; standaard uit | 025D1 |
-| 025E | Live-API, voorstel en expliciete goedkeuring, inschakelen en noodstop | 025D2 |
-| 025F | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025E, 019 |
+| [025E1](./TASK-025E1.md) | Live-API, voorstel en expliciete goedkeuring, inschakelen, noodstop en handmatige vrijgave | 025D2 |
+| 025E2 | Live-worker: startup-recovery, reconciliatie en de ene stop na de fill | 025E1 |
+| 025F | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025E2, 019 |

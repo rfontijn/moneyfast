@@ -108,6 +108,20 @@ class Settings(BaseSettings):
     paper_bitvavo_api_key: SecretStr | None = None
     paper_bitvavo_api_secret: SecretStr | None = None
 
+    # Live operator API at /api/v1/live (TASK-025E1). Off by default. Order submission also
+    # stays closed until the reviewed code gate LIVE_ORDER_SUBMISSION_VERIFIED is opened.
+    live_trading_api_enabled: bool = False
+    live_trading_operator_token: SecretStr | None = None
+    # The human operator recorded as approver on every live approval.
+    live_trading_operator_name: str | None = None
+    # The fixed Bitvavo operatorId sent with every ScalpAI order (B-13).
+    live_trading_operator_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+    live_trading_risk_limits: Annotated[RiskLimits | None, NoDecode] = None
+    live_trading_timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+    # Bitvavo key with view and trade rights only; never withdrawal rights.
+    live_bitvavo_api_key: SecretStr | None = None
+    live_bitvavo_api_secret: SecretStr | None = None
+
     # Read-only server-to-server invalidation stream at /api/v1/events (TASK-018).
     realtime_events_enabled: bool = False
     realtime_events_token: SecretStr | None = None
@@ -115,13 +129,18 @@ class Settings(BaseSettings):
     admin_api_enabled: bool = False
     admin_api_token: SecretStr | None = None
 
-    @field_validator("paper_trading_risk_limits", "paper_trading_policy", mode="before")
+    @field_validator(
+        "paper_trading_risk_limits",
+        "paper_trading_policy",
+        "live_trading_risk_limits",
+        mode="before",
+    )
     @classmethod
     def _parse_paper_models(cls, value: object, info: ValidationInfo) -> object:
         if not isinstance(value, str):
             return value
         # Both models forbid extras and require every limit; no permissive defaults.
-        if info.field_name == "paper_trading_risk_limits":
+        if info.field_name in {"paper_trading_risk_limits", "live_trading_risk_limits"}:
             return RiskLimits.model_validate_json(value)
         return PaperTradingPolicy.model_validate_json(value)
 
@@ -149,6 +168,49 @@ class Settings(BaseSettings):
                 raise ValueError("Enabled paper API requires valid read-only exchange credentials")
             if value == token.get_secret_value():
                 raise ValueError("Operator and exchange credentials must be distinct")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_live(self) -> Self:
+        if not self.live_trading_api_enabled:
+            return self
+        if (
+            self.live_trading_risk_limits is None
+            or self.live_trading_timeout_seconds is None
+            or self.live_trading_operator_id is None
+        ):
+            raise ValueError(
+                "Enabled live API requires risk limits, timeout and a Bitvavo operatorId"
+            )
+        name = self.live_trading_operator_name
+        if name is None or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", name):
+            raise ValueError("Enabled live API requires the operator name")
+        token = self.live_trading_operator_token
+        if token is None or not re.fullmatch(r"[A-Za-z0-9_-]{43,256}", token.get_secret_value()):
+            raise ValueError("Enabled live API requires a separately generated operator token")
+        credentials = (self.live_bitvavo_api_key, self.live_bitvavo_api_secret)
+        for credential in credentials:
+            if credential is None:
+                raise ValueError("Enabled live API requires separate trade-only credentials")
+            value = credential.get_secret_value()
+            if not value.strip() or len(value) > 512 or not value.isascii():
+                raise ValueError("Enabled live API requires valid trade-only credentials")
+        secrets = [
+            value.get_secret_value()
+            for value in (
+                token,
+                *credentials,
+                self.paper_trading_operator_token,
+                self.paper_bitvavo_api_key,
+                self.paper_bitvavo_api_secret,
+                self.realtime_events_token,
+                self.admin_api_token,
+                self.database_password,
+            )
+            if value is not None
+        ]
+        if len(set(secrets[:3])) != 3 or any(live in secrets[3:] for live in secrets[:3]):
+            raise ValueError("Live credentials must differ from each other and every credential")
         return self
 
     @model_validator(mode="after")

@@ -196,25 +196,48 @@ def _stop_problems(net_base: Decimal, trigger: Decimal, terms: LiveMarketTerms) 
 def entry_term_problems(
     approval: LiveApproval, spec: EntryOrderSpec, terms: LiveMarketTerms
 ) -> tuple[str, ...]:
-    """Why the entry and its future stop cannot be placed exactly; empty when they can.
+    """Why the approved entry and its future stop cannot be placed exactly; empty when they can."""
+    problems = entry_problems(
+        market=spec.market,
+        amount=spec.amount,
+        limit_price=spec.limit_price,
+        stop_trigger=approval.stop_trigger,
+        max_taker_fee_rate=spec.max_taker_fee_rate,
+        terms=terms,
+    )
+    if approval.market != spec.market and "market_mismatch" not in problems:
+        problems = ("market_mismatch", *problems)
+    return problems
+
+
+def entry_problems(
+    *,
+    market: str,
+    amount: Decimal,
+    limit_price: Decimal,
+    stop_trigger: Decimal,
+    max_taker_fee_rate: Decimal,
+    terms: LiveMarketTerms,
+) -> tuple[str, ...]:
+    """Why an entry with these terms and its future stop cannot be placed exactly.
 
     Nothing is rounded (B-03). The stop checks use the worst-case net base amount after a
     taker fee in the base asset (B-04).
     """
     with localcontext(accounting_context()):
         problems = []
-        if terms.market != spec.market or approval.market != spec.market:
+        if terms.market != market:
             problems.append("market_mismatch")
         if "limit" not in terms.order_types:
             problems.append("limit_not_supported")
-        if not is_step_multiple(spec.limit_price, terms.tick_size):
+        if not is_step_multiple(limit_price, terms.tick_size):
             problems.append("limit_price_not_on_tick")
-        if not fits_decimals(spec.amount, terms.quantity_decimals):
+        if not fits_decimals(amount, terms.quantity_decimals):
             problems.append("amount_precision")
-        if spec.amount * spec.limit_price < terms.min_quote:
+        if amount * limit_price < terms.min_quote:
             problems.append("entry_below_min_quote")
-        worst_net = spec.amount * (1 - spec.max_taker_fee_rate)
-        problems.extend(_stop_problems(worst_net, approval.stop_trigger, terms))
+        worst_net = amount * (1 - max_taker_fee_rate)
+        problems.extend(_stop_problems(worst_net, stop_trigger, terms))
         return tuple(dict.fromkeys(problems))
 
 

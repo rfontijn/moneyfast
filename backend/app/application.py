@@ -70,6 +70,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.paper_trading.runtime import create_paper_gateway
 
             app.state.paper_gateway = create_paper_gateway(settings, database.session_factory)
+        if settings.live_trading_api_enabled:
+            from app.live_trading.runtime import create_live_gateway
+
+            app.state.live_gateway = create_live_gateway(settings, database.session_factory)
         market_data = create_market_data_service(settings, database.session_factory)
         app.state.market_data = market_data
         scanner = create_scanner(settings, database.session_factory, market_data)
@@ -140,6 +144,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             del app.state.market_data
             if settings.paper_trading_api_enabled:
                 del app.state.paper_gateway
+            if settings.live_trading_api_enabled:
+                await app.state.live_gateway.aclose()
+                del app.state.live_gateway
             await database.dispose()
             del app.state.database
             logger.info("Application stopped", extra={"event": "application_stopped"})
@@ -195,6 +202,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     headers={**(exc.headers or {}), "Cache-Control": "no-store"},
                 )
             response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+    if settings.live_trading_api_enabled:
+        from app.api.v1 import live
+
+        app.include_router(live.router)
+
+        @app.middleware("http")
+        async def live_boundary(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            if not live.is_live_path(request):
+                return await call_next(request)
+            # Authenticate before routing, so unauthenticated callers learn nothing.
+            try:
+                await live.require_operator(request, await live.bearer(request))
+            except HTTPException as exc:
+                return JSONResponse(
+                    {"detail": exc.detail},
+                    status_code=exc.status_code,
+                    headers={**(exc.headers or {}), **live.NO_STORE},
+                )
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                logger.error(
+                    "Live request failed",
+                    extra={"event": "live.request_failed", "error_type": type(exc).__name__},
+                )
+                return PlainTextResponse(
+                    "Internal Server Error", status_code=500, headers=live.NO_STORE
+                )
             response.headers["Cache-Control"] = "no-store"
             return response
 

@@ -1,5 +1,7 @@
 """Live persistence only; transactions are owned by the ledger."""
 
+from collections.abc import Iterable
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import and_, exists, or_, select
@@ -12,6 +14,7 @@ from app.infrastructure.persistence.live_records import (
     LiveOrderRecord,
     LivePolicyRecord,
     LivePositionRecord,
+    LiveProposalRecord,
     LiveReservationRecord,
     LiveStateRecord,
 )
@@ -21,9 +24,12 @@ from app.live_trading.models import (
     LiveFill,
     LiveOrder,
     LivePosition,
+    OrderRole,
     OrderStatus,
+    PositionStatus,
     ReconciliationIncident,
 )
+from app.paper_trading.inputs import SignalKey
 
 _ACTIVE = (
     OrderStatus.SUBMITTING.value,
@@ -69,6 +75,12 @@ class LiveRepository:
             .filter_by(entry_id=entry_id)
             .order_by(LiveOrderRecord.id)
             .with_for_update()
+        )
+        return list(result)
+
+    async def stops(self, entry_id: UUID) -> list[LiveOrderRecord]:
+        result = await self.session.scalars(
+            select(LiveOrderRecord).filter_by(entry_id=entry_id).order_by(LiveOrderRecord.id)
         )
         return list(result)
 
@@ -170,3 +182,66 @@ class LiveRepository:
             ReconciliationIncident.model_validate(row, from_attributes=True, strict=False)
             for row in rows
         ]
+
+    async def incidents(self, *, open_only: bool) -> list[ReconciliationIncident]:
+        query = select(LiveIncidentRecord)
+        if open_only:
+            query = query.filter_by(resolved_at=None)
+        rows = await self.session.scalars(
+            query.order_by(LiveIncidentRecord.opened_at, LiveIncidentRecord.id)
+        )
+        return [
+            ReconciliationIncident.model_validate(row, from_attributes=True, strict=False)
+            for row in rows
+        ]
+
+    async def lock_open_incidents(self, order_id: UUID) -> list[LiveIncidentRecord]:
+        rows = await self.session.scalars(
+            select(LiveIncidentRecord)
+            .filter_by(order_id=order_id, resolved_at=None)
+            .order_by(LiveIncidentRecord.id)
+            .with_for_update()
+        )
+        return list(rows)
+
+    async def lock_proposal(self, proposal_id: UUID) -> LiveProposalRecord | None:
+        return await self.session.get(LiveProposalRecord, proposal_id, with_for_update=True)
+
+    async def proposal_for_signal(self, key: SignalKey) -> LiveProposalRecord | None:
+        return await self.session.scalar(
+            select(LiveProposalRecord).filter_by(
+                instrument_id=key.instrument_id,
+                source=key.source,
+                timeframe=key.timeframe.value,
+                candle_open_time=key.candle_open_time,
+                strategy_id=key.strategy_id,
+                strategy_version=key.strategy_version,
+            )
+        )
+
+    async def entry_markets(self, entry_ids: Iterable[UUID]) -> dict[UUID, str]:
+        ids = set(entry_ids)
+        if not ids:
+            return {}
+        rows = await self.session.execute(
+            select(LiveOrderRecord.id, LiveOrderRecord.market).where(LiveOrderRecord.id.in_(ids))
+        )
+        return {row.id: row.market for row in rows}
+
+    async def closed_positions_with_stop_fills_since(
+        self, start: datetime
+    ) -> list[LivePositionRecord]:
+        """Closed positions whose protective stop has a REST fill at or after ``start``."""
+        stop_fill_since = exists().where(
+            LiveOrderRecord.entry_id == LivePositionRecord.entry_id,
+            LiveOrderRecord.role == OrderRole.PROTECTIVE_STOP.value,
+            LiveFillRecord.market == LiveOrderRecord.market,
+            LiveFillRecord.exchange_order_id == LiveOrderRecord.exchange_order_id,
+            LiveFillRecord.executed_at >= start,
+        )
+        rows = await self.session.scalars(
+            select(LivePositionRecord)
+            .where(LivePositionRecord.status == PositionStatus.CLOSED.value, stop_fill_since)
+            .order_by(LivePositionRecord.entry_id)
+        )
+        return list(rows)

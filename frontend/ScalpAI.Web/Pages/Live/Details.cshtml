@@ -1,0 +1,39 @@
+@page "/live/proposals/{id:guid}"
+@model ScalpAI.Web.Pages.Live.DetailsModel
+@using ScalpAI.Web.Models
+@{
+    ViewData["Title"] = "Live proposal";
+    var proposal = Model.Proposal;
+}
+
+<main>
+    <h1>Live proposal</h1>
+    @if (Model.OutcomeMessage is not null)
+    {
+        <p role="alert" data-live="outcome">Approval outcome: @Model.Outcome. @Model.OutcomeMessage</p>
+    }
+    @if (Model.Message is not null)
+    {
+        <p role="status">@Model.Message</p>
+    }
+    @if (proposal is not null)
+    {
+        <partial name="_LiveProposalTerms" model="proposal" />
+
+        @if (proposal.Status == LiveProposalStatuses.Pending)
+        {
+            <p><a href="/live/proposals/@proposal.ProposalId/confirm">Review and approve this live trade</a></p>
+        }
+        @if (Model.CanCancel)
+        {
+            <form method="post" asp-page-handler="Cancel" asp-antiforgery="true">
+                <button type="submit">Cancel proposal</button>
+            </form>
+        }
+        else
+        {
+            <p>No action is available because this proposal is @proposal.Status.</p>
+        }
+    }
+    <p><a href="/live/proposals/@Model.Id">Refresh</a> · <a href="/live">Live operator</a></p>
+</main>

@@ -1,0 +1,212 @@
+@page "/live"
+@model ScalpAI.Web.Pages.Live.IndexModel
+@using ScalpAI.Web.Models
+@using ScalpAI.Web.Pages.Live
+@{
+    ViewData["Title"] = "Live operator";
+    var state = Model.State;
+}
+
+<main>
+    <h1>Live operator</h1>
+    <p>
+        Real orders on the Bitvavo account. Every entry needs its own explicit approval. Take-profit is a target
+        only; the single protective stop does not guarantee its execution price.
+    </p>
+    <p><a asp-page="/Live/Index">Refresh</a> · <a href="/signals">Signals</a></p>
+
+    @if (Model.ActionMessage is not null)
+    {
+        <p role="status">@Model.ActionMessage</p>
+    }
+
+    <section aria-labelledby="state-heading">
+        <h2 id="state-heading">State</h2>
+        @if (Model.StateMessage is not null)
+        {
+            <p role="alert">Live state unavailable: @Model.StateMessage</p>
+        }
+        @if (state is not null)
+        {
+            @if (!state.SubmissionOpen)
+            {
+                <p role="alert" data-live="submission-closed">
+                    Order submission is CLOSED in code. No live order can be sent, also not after approval.
+                </p>
+            }
+            else
+            {
+                <p role="alert" data-live="submission-open">Order submission is OPEN: approvals send real orders.</p>
+            }
+            <table aria-label="Live state">
+                <tbody>
+                    <tr><th scope="row">Status</th><td data-live="status">@state.Status</td></tr>
+                    <tr><th scope="row">Block reasons</th><td>@(state.BlockReasons.Count > 0 ? string.Join(", ", state.BlockReasons) : "None")</td></tr>
+                    <tr><th scope="row">EUR cap</th><td>@(state.CapQuote ?? "Not set (set on first arm)")</td></tr>
+                </tbody>
+            </table>
+        }
+
+        @* The emergency stop stays available even when the state cannot be read. *@
+        <form method="post" asp-page-handler="Disable" asp-antiforgery="true">
+            <button type="submit" data-live="emergency-stop">Emergency stop: disable new entries</button>
+        </form>
+        <p>The emergency stop never cancels, sells or removes the protective stop of an open position.</p>
+
+        @if (state?.Status == LiveTradingStatuses.Disabled)
+        {
+            <form method="post" asp-page-handler="Arm" asp-antiforgery="true">
+                <label>
+                    <input type="checkbox" name="confirm_arm" value="true" />
+                    I want to allow new live entries, each with its own approval.
+                </label>
+                <button type="submit">Arm live trading</button>
+            </form>
+        }
+    </section>
+
+    <section aria-labelledby="positions-heading">
+        <h2 id="positions-heading">Open positions</h2>
+        @if (Model.PositionsMessage is not null)
+        {
+            <p role="alert">Positions unavailable: @Model.PositionsMessage</p>
+        }
+        else if (Model.Positions is { Count: 0 })
+        {
+            <p>No open positions.</p>
+        }
+        else if (Model.Positions is { } positions)
+        {
+            @foreach (var position in positions.Where(item => item.ProtectionOverdue))
+            {
+                <p role="alert" data-live="protection-overdue">
+                    PROTECTION OVERDUE: @position.Market position <code>@position.EntryId</code> has no stop
+                    after its deadline (@LivePageSupport.Utc(position.ProtectionDeadline)). Check Bitvavo now.
+                </p>
+            }
+            <table aria-label="Open positions">
+                <thead>
+                    <tr>
+                        <th scope="col">Market</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Net base</th>
+                        <th scope="col">Cost (EUR)</th>
+                        <th scope="col">Protected base</th>
+                        <th scope="col">Stop trigger</th>
+                        <th scope="col">Take-profit (target)</th>
+                        <th scope="col">Stop order</th>
+                        <th scope="col">Protection deadline</th>
+                        <th scope="col">Opened</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var position in positions)
+                    {
+                        <tr>
+                            <td>@position.Market</td>
+                            <td>@position.Status</td>
+                            <td>@position.NetBase</td>
+                            <td>@position.CostQuote</td>
+                            <td>@position.ProtectedBase</td>
+                            <td>@(position.StopTrigger ?? "—")</td>
+                            <td>@(position.TakeProfit ?? "—")</td>
+                            <td>
+                                @if (position.Stop is { } stop)
+                                {
+                                    <span>@stop.Status (@(stop.ExchangeStatus ?? "no exchange status")), @stop.Amount @@ @(stop.TriggerPrice ?? "—")</span>
+                                }
+                                else
+                                {
+                                    <span>None</span>
+                                }
+                            </td>
+                            <td>@LivePageSupport.Utc(position.ProtectionDeadline)</td>
+                            <td>@LivePageSupport.Utc(position.OpenedAt)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+
+    <section aria-labelledby="incidents-heading">
+        <h2 id="incidents-heading">Open incidents</h2>
+        @if (Model.IncidentsMessage is not null)
+        {
+            <p role="alert">Incidents unavailable: @Model.IncidentsMessage</p>
+        }
+        else if (Model.Incidents is { Count: 0 })
+        {
+            <p>No open incidents.</p>
+        }
+        else if (Model.Incidents is { } incidents)
+        {
+            <p>Resolve an incident only after checking the account on Bitvavo. Resolved incidents stay recorded.</p>
+            @foreach (var incident in incidents)
+            {
+                <article data-live="incident">
+                    <h3>@incident.Kind</h3>
+                    <p>@incident.Description</p>
+                    <p>
+                        Opened @LivePageSupport.Utc(incident.OpenedAt)
+                        @if (incident.OrderId is { } orderId)
+                        {
+                            <span> · order <code>@orderId</code></span>
+                        }
+                        @if (incident.FillId is not null)
+                        {
+                            <span> · fill <code>@incident.FillId</code></span>
+                        }
+                    </p>
+                    @if (incident.CanReleaseOrder)
+                    {
+                        <form method="post" asp-page-handler="Release" asp-antiforgery="true">
+                            <input type="hidden" name="order_id" value="@incident.OrderId" />
+                            <label>
+                                <input type="checkbox" name="confirm_checked" value="true" />
+                                I checked the Bitvavo order history and balance: this order never reached the exchange.
+                            </label>
+                            <label>Reason <input type="text" name="reason" maxlength="256" required /></label>
+                            <button type="submit">Release unknown order</button>
+                        </form>
+                    }
+                    <form method="post" asp-page-handler="Resolve" asp-antiforgery="true">
+                        <input type="hidden" name="incident_id" value="@incident.Id" />
+                        <label>Reason <input type="text" name="reason" maxlength="256" required /></label>
+                        <button type="submit">Resolve incident</button>
+                    </form>
+                </article>
+            }
+        }
+    </section>
+
+    <section aria-labelledby="proposals-heading">
+        <h2 id="proposals-heading">Pending proposals</h2>
+        <p>Create a proposal from a current LONG signal on the <a href="/signals">Signals</a> page.</p>
+        @if (Model.ProposalsMessage is not null)
+        {
+            <p role="alert">Proposals unavailable: @Model.ProposalsMessage</p>
+        }
+        else if (Model.Proposals is { Count: 0 })
+        {
+            <p>No pending proposals.</p>
+        }
+        else if (Model.Proposals is { } proposals)
+        {
+            <ul>
+                @foreach (var proposal in proposals)
+                {
+                    <li>
+                        <a href="/live/proposals/@proposal.ProposalId">@proposal.Market @proposal.Amount @@ @proposal.LimitPrice</a>
+                        — @proposal.Status, expires @LivePageSupport.Utc(proposal.ExpiresAt)
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+
+    <form method="post" action="/paper/logout">
+        @Html.AntiForgeryToken()
+        <button type="submit">Sign out</button>
+    </form>
+</main>

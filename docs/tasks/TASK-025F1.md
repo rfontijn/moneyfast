@@ -1,6 +1,6 @@
 # TASK-025F1 – Alleen-lezen operatoroverzichten voor live voorstellen en posities
 
-Status: geïmplementeerd; nog niet gecommit.
+Status: geïmplementeerd; CI groen.
 
 Onderdeel van [TASK-025](./TASK-025.md). Bouwt op [TASK-025E2](./TASK-025E2.md).
 

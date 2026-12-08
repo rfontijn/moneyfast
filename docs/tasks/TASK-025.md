@@ -56,4 +56,4 @@ gedrag na een onzekere submit vóórdat er een exchangeadapter orders mag sturen
 | [025E1](./TASK-025E1.md) | Live-API, voorstel en expliciete goedkeuring, inschakelen, noodstop en handmatige vrijgave | 025D2 |
 | [025E2](./TASK-025E2.md) | Live-worker: startup-recovery, reconciliatie en de ene stop na de fill | 025E1 |
 | [025F1](./TASK-025F1.md) | Alleen-lezen operatoroverzichten: voorstellen en posities met stop en deadline | 025E2 |
-| 025F2 | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025F1, 019 |
+| [025F2](./TASK-025F2.md) | Operatorscherm voor voorstellen, posities, incidenten en noodstop | 025F1, 019 |

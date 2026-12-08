@@ -16,6 +16,8 @@ using ScalpAI.Web.Services;
 var builder = WebApplication.CreateBuilder(args);
 var runtimeAdminSection = builder.Configuration.GetSection(RuntimeAdminOptions.SectionName);
 var runtimeAdminEnabled = runtimeAdminSection.GetValue<bool>(nameof(RuntimeAdminOptions.Enabled));
+var liveTradingSection = builder.Configuration.GetSection(LiveTradingOptions.SectionName);
+var liveTradingEnabled = liveTradingSection.GetValue<bool>(nameof(LiveTradingOptions.Enabled));
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -23,9 +25,15 @@ builder.Services.AddRazorPages(options =>
 {
     options.Conventions.AuthorizeFolder("/Paper", "PaperOperator");
     options.Conventions.AuthorizeFolder("/Admin", "PaperOperator");
+    options.Conventions.AuthorizeFolder("/Live", "PaperOperator");
     if (!runtimeAdminEnabled)
     {
         options.Conventions.AddFolderRouteModelConvention("/Admin", model => model.Selectors.Clear());
+    }
+
+    if (!liveTradingEnabled)
+    {
+        options.Conventions.AddFolderRouteModelConvention("/Live", model => model.Selectors.Clear());
     }
 
     options.Conventions.AllowAnonymousToPage("/Paper/Login");
@@ -66,6 +74,21 @@ builder.Services.AddOptions<RuntimeAdminOptions>()
     .Validate(options => RuntimeAdminOptions.HasSecureBackendTransport(
             options, builder.Configuration.GetSection(BackendOptions.SectionName).Get<BackendOptions>()?.BaseUrl),
         "RuntimeAdmin requires an HTTPS Backend:BaseUrl; plain HTTP is only allowed to a loopback host or to RuntimeAdmin:TrustedHttpBackendHost, a single-label internal host name.")
+    .ValidateOnStart();
+
+builder.Services.AddOptions<LiveTradingOptions>()
+    .Bind(liveTradingSection)
+    // Fixed messages: the configured token value must never appear in validation errors.
+    .Validate(options => LiveTradingOptions.HasValidConfiguration(
+            options,
+            builder.Configuration.GetValue<bool>("PaperTrading:Enabled"),
+            builder.Configuration["PaperTrading:BackendOperatorToken"],
+            builder.Configuration["RuntimeAdmin:BackendToken"],
+            builder.Configuration["BackendEvents:Token"]),
+        "LiveTrading requires enabled PaperTrading and a separate 43-256 character URL-safe backend token.")
+    .Validate(options => LiveTradingOptions.HasSecureBackendTransport(
+            options, builder.Configuration.GetSection(BackendOptions.SectionName).Get<BackendOptions>()?.BaseUrl),
+        "LiveTrading requires an HTTPS Backend:BaseUrl; plain HTTP is only allowed to a loopback host or to LiveTrading:TrustedHttpBackendHost, a single-label internal host name.")
     .ValidateOnStart();
 
 builder.Services.AddOptions<ReverseProxyOptions>()
@@ -204,6 +227,23 @@ if (runtimeAdminEnabled)
         .RemoveAllLoggers();
 }
 
+if (liveTradingEnabled)
+{
+    builder.Services.AddHttpClient<LiveTradingApiClient>((services, client) =>
+    {
+        var backend = services.GetRequiredService<IOptions<BackendOptions>>().Value;
+        var baseUrl = backend.BaseUrl!.ToString();
+        client.BaseAddress = new Uri(baseUrl.EndsWith('/') ? baseUrl : baseUrl + "/");
+        client.Timeout = TimeSpan.FromSeconds(backend.TimeoutSeconds);
+    })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+        })
+        .RemoveAllLoggers();
+}
+
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<RealtimeUpdateService>();
 builder.Services.AddSingleton<IRealtimeUpdatePublisher>(services => services.GetRequiredService<RealtimeUpdateService>());
@@ -239,7 +279,8 @@ app.Use(async (context, next) =>
 {
     var path = context.Request.Path;
     var isAdmin = path.StartsWithSegments("/admin", StringComparison.OrdinalIgnoreCase);
-    if (isAdmin || path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase))
+    var isLive = path.StartsWithSegments("/live", StringComparison.OrdinalIgnoreCase);
+    if (isAdmin || isLive || path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase))
     {
         context.Response.Headers["Cache-Control"] = "no-store";
     }
@@ -247,6 +288,14 @@ app.Use(async (context, next) =>
     if (isAdmin && (!runtimeAdminEnabled || !context.Request.IsHttps))
     {
         context.Response.StatusCode = runtimeAdminEnabled
+            ? StatusCodes.Status400BadRequest
+            : StatusCodes.Status404NotFound;
+        return;
+    }
+
+    if (isLive && (!liveTradingEnabled || !context.Request.IsHttps))
+    {
+        context.Response.StatusCode = liveTradingEnabled
             ? StatusCodes.Status400BadRequest
             : StatusCodes.Status404NotFound;
         return;
@@ -263,7 +312,8 @@ if (!app.Environment.IsDevelopment())
 }
 app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/paper", StringComparison.OrdinalIgnoreCase) &&
-        !context.Request.Path.StartsWithSegments("/admin", StringComparison.OrdinalIgnoreCase),
+        !context.Request.Path.StartsWithSegments("/admin", StringComparison.OrdinalIgnoreCase) &&
+        !context.Request.Path.StartsWithSegments("/live", StringComparison.OrdinalIgnoreCase),
     branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
 app.Use(async (context, next) =>

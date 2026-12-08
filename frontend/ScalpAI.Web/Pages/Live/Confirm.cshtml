@@ -1,0 +1,44 @@
+@page "/live/proposals/{id:guid}/confirm"
+@model ScalpAI.Web.Pages.Live.ConfirmModel
+@using ScalpAI.Web.Models
+@{
+    ViewData["Title"] = "Confirm live trade";
+    var proposal = Model.Proposal;
+    var state = Model.State;
+}
+
+<main>
+    <h1>Confirm live trade</h1>
+    <p>
+        Approving sends one real fill-or-kill limit buy on Bitvavo with the exact terms below. After the fill the
+        system places exactly one stop-loss order. A stop does not guarantee its execution price.
+    </p>
+    @if (Model.Message is not null)
+    {
+        <p role="status">@Model.Message</p>
+    }
+    @if (state is not null)
+    {
+        <p data-live="status">Live status: @state.Status@(state.BlockReasons.Count > 0 ? " (" + string.Join(", ", state.BlockReasons) + ")" : "")</p>
+        @if (!state.SubmissionOpen)
+        {
+            <p role="alert" data-live="submission-closed">Order submission is CLOSED in code. No live order can be sent.</p>
+        }
+    }
+    @if (proposal is not null)
+    {
+        <partial name="_LiveProposalTerms" model="proposal" />
+
+        @if (Model.CanApprove)
+        {
+            <form method="post" asp-page-handler="Approve" asp-antiforgery="true">
+                <button type="submit" data-live="approve">Approve and send live order</button>
+            </form>
+        }
+        else if (!proposal.IsPending)
+        {
+            <p>No approval is available because this proposal is @proposal.Status.</p>
+        }
+    }
+    <p><a href="/live/proposals/@Model.Id">Return to proposal details</a> · <a href="/live">Live operator</a></p>
+</main>

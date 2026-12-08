@@ -1,0 +1,26 @@
+@model ScalpAI.Web.Models.LiveProposalResponse
+@using ScalpAI.Web.Pages.Live
+@* Decimal values are shown exactly as the backend reported them; nothing is recalculated here. *@
+<dl>
+    <dt>Proposal ID</dt><dd><code>@Model.ProposalId</code></dd>
+    <dt>Status</dt><dd data-live="proposal-status">@Model.Status</dd>
+    <dt>Market</dt><dd>@Model.Market</dd>
+    <dt>Amount (base)</dt><dd>@Model.Amount</dd>
+    <dt>Limit price (FOK buy)</dt><dd>@Model.LimitPrice</dd>
+    <dt>Maximum total cost incl. fee (EUR)</dt><dd>@Model.MaxTotalCost</dd>
+    <dt>Maximum taker fee rate</dt><dd>@Model.MaxTakerFeeRate</dd>
+    <dt>Stop trigger (single stop-loss order)</dt><dd>@Model.StopTrigger (@Model.TriggerReference)</dd>
+    <dt>Take-profit (target only, no order)</dt><dd>@Model.TakeProfit</dd>
+    <dt>Estimated entry fill</dt><dd>@(Model.EstimatedEntryFill ?? "—")</dd>
+    <dt>Estimated stop fill (not guaranteed)</dt><dd>@(Model.EstimatedStopFill ?? "—")</dd>
+    <dt>Estimated risk (EUR)</dt><dd>@(Model.EstimatedRisk ?? "—")</dd>
+    <dt>Estimated reward (EUR)</dt><dd>@(Model.EstimatedReward ?? "—")</dd>
+    <dt>Reward/risk</dt><dd>@(Model.RewardRiskRatio ?? "—")</dd>
+    <dt>Risk evaluated at</dt><dd>@LivePageSupport.Utc(Model.RiskEvaluatedAt)</dd>
+    <dt>Created at</dt><dd>@LivePageSupport.Utc(Model.CreatedAt)</dd>
+    <dt>Expires at</dt><dd>@LivePageSupport.Utc(Model.ExpiresAt)</dd>
+    @if (Model.EntryId is { } entryId)
+    {
+        <dt>Entry order</dt><dd><code>@entryId</code></dd>
+    }
+</dl>

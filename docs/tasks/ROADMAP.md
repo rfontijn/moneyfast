@@ -41,8 +41,8 @@
 | TASK-025C2 | Get orders en trade history: 24-uursvensters, paginering, controle en opsporing van onbekende eigen orders | 025C1 | Afgerond en gecommit |
 | TASK-025C3 | Accountstream als trigger voor REST-hercontrole | 025C1 | Afgerond en gecommit |
 | [TASK-025D0](./TASK-025D0.md) | Documentair go/no-go-besluit en bewijs-/blockermatrix voor gecontroleerde orderindiening | 025B, 025C1, 025C2, 025C3 | Afgerond: GO voor de bouw van 025D1/025D2, NO-GO voor live tot 025E |
-| [TASK-025D1](./TASK-025D1.md) | Offline orderorkestratie met fake exchange: statusmachine, risk-/approvalbinding, numeriek operatorId, EUR-100-gate, één protective attempt, C2-single-source | 025D0 | Geïmplementeerd; PostgreSQL-tests en commit open |
-| TASK-025D2 | Beperkte Bitvavo-schrijfadapter `POST /v2/order` (FOK-limit-entry en één stopLoss zonder codGroupId), contracttests, standaard uit | 025D1 | Gepland |
+| [TASK-025D1](./TASK-025D1.md) | Offline orderorkestratie met fake exchange: statusmachine, risk-/approvalbinding, numeriek operatorId, EUR-100-gate, één protective attempt, C2-single-source | 025D0 | Geïmplementeerd; CI groen |
+| [TASK-025D2](./TASK-025D2.md) | Beperkte Bitvavo-schrijfadapter `POST /v2/order` (FOK-limit-entry en één stopLoss zonder codGroupId), contracttests, standaard uit | 025D1 | Geïmplementeerd; nog niet gecommit |
 | TASK-025E | Live-API: voorstel, goedkeuring per trade, inschakelen en noodstop; LIVE standaard uit | 025D2 | Gepland |
 | TASK-025F | Blazor-operatorscherm voor live voorstellen, posities, incidenten en noodstop | 025E, 019 | Gepland |
 | Later | ML (na 020/021), aandelen en andere providers, live uitvoering (standaard uitgeschakeld) | 020, 021 | Later |

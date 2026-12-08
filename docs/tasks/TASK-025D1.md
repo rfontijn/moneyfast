@@ -1,7 +1,6 @@
 # TASK-025D1 – Offline orderorkestratie met fake exchange
 
-Status: geïmplementeerd. De niet-databasecontroles zijn groen. De PostgreSQL-tests zijn nog niet
-gedraaid. Nog niet gecommit.
+Status: geïmplementeerd; CI groen, inclusief de PostgreSQL-tests en migratieverificatie.
 
 Onderdeel van [TASK-025](./TASK-025.md). Voert de besluiten B-01 t/m B-14 uit
 [TASK-025D0](./TASK-025D0.md) uit, zonder Bitvavo-schrijfadapter, runtime-wiring of API.
@@ -101,6 +100,6 @@ Uitgevoerd met Python 3.14 in `backend/.venv`:
 - `pytest`: 1742 geslaagd en 146 overgeslagen. Overgeslagen zijn alle PostgreSQL-tests, omdat
   `TEST_DATABASE_URL` niet is gezet.
 
-**Nog open:** de PostgreSQL-tests, inclusief migratie 0009 en de downgrade, moeten draaien met een
-wegwerpdatabase en een `TEST_DATABASE_URL` die de gebruiker aanlevert. Zie
-`.github/prompts/scalpai-verify-task.prompt.md`.
+De PostgreSQL-tests en de migratieverificatie (`upgrade`, `check`, `downgrade` en opnieuw
+`upgrade`) draaien in CI met een wegwerpdatabase en zijn groen. De eerste CI-run faalde op een
+dubbel toegepaste naming convention bij `drop_constraint`; dat is hersteld met `op.f()`.

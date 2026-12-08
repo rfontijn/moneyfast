@@ -27,6 +27,7 @@ from app.scanner.settings import (
     ScannerWatchTarget,
 )
 
+MAX_LIVE_MARKETS = 10
 MarketDataChannelName = Literal["ticker", "trades", "order_book"]
 _BITVAVO_MARKET = re.compile(r"^[A-Z0-9]{1,20}-[A-Z0-9]{1,20}$")
 SUPPORTED_CANDLE_TIMEFRAMES = frozenset({TimeFrame.M1, TimeFrame.M5})
@@ -118,6 +119,8 @@ class Settings(BaseSettings):
     live_trading_operator_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
     live_trading_risk_limits: Annotated[RiskLimits | None, NoDecode] = None
     live_trading_timeout_seconds: float | None = Field(default=None, gt=0, le=30)
+    # The EUR markets live trading may use; the account stream and C2 watch exactly these.
+    live_trading_markets: Annotated[tuple[str, ...], NoDecode] = ()
     # Bitvavo key with view and trade rights only; never withdrawal rights.
     live_bitvavo_api_key: SecretStr | None = None
     live_bitvavo_api_secret: SecretStr | None = None
@@ -128,6 +131,29 @@ class Settings(BaseSettings):
 
     admin_api_enabled: bool = False
     admin_api_token: SecretStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_optional_is_unset(cls, data: object) -> object:
+        """An empty optional setting, such as Compose's ``${X:-}``, counts as unset.
+
+        Only settings without a value by default (``None``) qualify. An explicitly empty
+        list setting, such as ``BITVAVO_CHANNELS=``, is still refused by its own validator,
+        and an enabled feature still requires every setting it needs.
+        """
+        if not isinstance(data, dict):
+            return data
+        optional = {name for name, info in cls.model_fields.items() if info.default is None}
+        return {
+            key: value
+            for key, value in data.items()
+            if not (
+                isinstance(value, str)
+                and not value.strip()
+                and isinstance(key, str)
+                and key.lower() in optional
+            )
+        }
 
     @field_validator(
         "paper_trading_risk_limits",
@@ -178,9 +204,10 @@ class Settings(BaseSettings):
             self.live_trading_risk_limits is None
             or self.live_trading_timeout_seconds is None
             or self.live_trading_operator_id is None
+            or not self.live_trading_markets
         ):
             raise ValueError(
-                "Enabled live API requires risk limits, timeout and a Bitvavo operatorId"
+                "Enabled live API requires risk limits, timeout, markets and a Bitvavo operatorId"
             )
         name = self.live_trading_operator_name
         if name is None or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,64}", name):
@@ -269,6 +296,7 @@ class Settings(BaseSettings):
         "bitvavo_channels",
         "candle_timeframes",
         "market_scanner_timeframes",
+        "live_trading_markets",
         mode="before",
     )
     @classmethod
@@ -290,6 +318,16 @@ class Settings(BaseSettings):
         normalized = tuple(dict.fromkeys(market.upper() for market in value))
         if any(not _BITVAVO_MARKET.fullmatch(market) for market in normalized):
             raise ValueError("markets must look like BASE-QUOTE, for example BTC-EUR")
+        return normalized
+
+    @field_validator("live_trading_markets")
+    @classmethod
+    def _validate_live_markets(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(dict.fromkeys(market.upper() for market in value))
+        if len(normalized) > MAX_LIVE_MARKETS or any(
+            not re.fullmatch(r"[A-Z0-9]{1,20}-EUR", market) for market in normalized
+        ):
+            raise ValueError(f"at most {MAX_LIVE_MARKETS} EUR markets, for example BTC-EUR")
         return normalized
 
     @field_validator("market_scanner_targets")

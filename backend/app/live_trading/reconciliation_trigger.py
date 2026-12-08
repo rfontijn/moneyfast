@@ -22,6 +22,12 @@ class ReconciliationTriggerReason(StrEnum):
     SUBSCRIBED = "subscribed"
     RESUBSCRIBED = "resubscribed"
     ACCOUNT_EVENT = "account_event"
+    # The live worker's periodic REST check, independent of the account stream (TASK-025E2).
+    POLL = "poll"
+    # An order was just sent, or its sending ended in an unknown outcome (TASK-025E2).
+    SUBMISSION = "submission"
+    # A C2 history scan found orders that Get order must link or confirm (TASK-025E2).
+    HISTORY = "history"
 
 
 class ReconciliationTrigger:

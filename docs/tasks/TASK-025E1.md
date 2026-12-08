@@ -1,6 +1,6 @@
 # TASK-025E1 – Live-API: voorstel, goedkeuring per trade, inschakelen, noodstop en vrijgave
 
-Status: geïmplementeerd; nog niet gecommit.
+Status: geïmplementeerd; CI groen.
 
 Onderdeel van [TASK-025](./TASK-025.md). Bouwt op [TASK-025D1](./TASK-025D1.md) en
 [TASK-025D2](./TASK-025D2.md). Deze taak levert de configuratie, de wiring en de operator-API.
@@ -150,9 +150,7 @@ nooit een tweede order geven.
 - `models.py`: `OrderStatus.RELEASED` en `LivePortfolio`. `limits.py`: `PROPOSAL_MAX_AGE`.
 - Migratie `0010_live_operator.py`: de tabel `live_proposals` en de status `released`. De
   downgrade weigert als er vrijgegeven orders bestaan.
-- `.env.example`: de live-instellingen, standaard uit. `docker-compose.yml` is bewust niet
-  aangepast. Een lege waarde zoals `${X:-}` is ongeldig voor numerieke en JSON-velden. Dat geldt
-  nu al voor de paper-velden en is een apart punt.
+- `.env.example`: de live-instellingen, standaard uit.
 
 ## Tests
 

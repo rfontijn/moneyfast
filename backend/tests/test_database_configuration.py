@@ -86,3 +86,56 @@ def test_startup_rejects_invalid_settings_without_values(
     assert name in str(error.value)
     assert value not in str(error.value)
     assert "test:@/?#%" not in str(error.value)
+
+
+COMPOSE_OPTIONAL = (
+    "PAPER_TRADING_OPERATOR_TOKEN",
+    "PAPER_TRADING_PROVIDER",
+    "PAPER_TRADING_RISK_LIMITS",
+    "PAPER_TRADING_POLICY",
+    "PAPER_TRADING_TIMEOUT_SECONDS",
+    "PAPER_BITVAVO_API_KEY",
+    "PAPER_BITVAVO_API_SECRET",
+    "LIVE_TRADING_OPERATOR_TOKEN",
+    "LIVE_TRADING_OPERATOR_NAME",
+    "LIVE_TRADING_OPERATOR_ID",
+    "LIVE_TRADING_RISK_LIMITS",
+    "LIVE_TRADING_TIMEOUT_SECONDS",
+    "LIVE_BITVAVO_API_KEY",
+    "LIVE_BITVAVO_API_SECRET",
+    "REALTIME_EVENTS_TOKEN",
+    "ADMIN_API_TOKEN",
+)
+
+
+def test_empty_compose_values_count_as_unset(
+    database_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in COMPOSE_OPTIONAL:
+        monkeypatch.setenv(name, "")
+    settings = load_settings()
+    assert settings.paper_trading_timeout_seconds is None
+    assert settings.paper_trading_risk_limits is None
+    assert settings.live_trading_operator_id is None
+    assert settings.live_trading_risk_limits is None
+    assert settings.live_trading_operator_token is None
+    assert not settings.paper_trading_api_enabled and not settings.live_trading_api_enabled
+
+
+@pytest.mark.parametrize("feature", ["PAPER_TRADING_API_ENABLED", "LIVE_TRADING_API_ENABLED"])
+def test_enabled_feature_with_empty_settings_is_refused(
+    database_environment: None, monkeypatch: pytest.MonkeyPatch, feature: str
+) -> None:
+    for name in COMPOSE_OPTIONAL:
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv(feature, "true")
+    with pytest.raises(ConfigurationError):
+        load_settings()
+
+
+def test_empty_list_settings_are_still_refused(
+    database_environment: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BITVAVO_CHANNELS", "")
+    with pytest.raises(ConfigurationError):
+        load_settings()

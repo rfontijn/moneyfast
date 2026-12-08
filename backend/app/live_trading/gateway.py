@@ -148,9 +148,11 @@ class LiveGateway:
         approved_by: str,
         operator_id: int,
         source: str,
+        markets: Sequence[str],
         timeout_seconds: float,
         clock: ServerClock,
         closers: Sequence[Callable[[], Awaitable[None]]] = (),
+        on_submission: Callable[[], None] | None = None,
     ) -> None:
         self._ledger = ledger
         self._execution = execution
@@ -163,9 +165,11 @@ class LiveGateway:
         self._approved_by = approved_by
         self._operator_id = operator_id
         self._source = source
+        self._markets = frozenset(markets)
         self._timeout = timeout_seconds
         self._clock = clock
         self._closers = tuple(closers)
+        self._on_submission = on_submission
 
     def now(self) -> datetime:
         """The server clock, as a validated UTC time."""
@@ -186,6 +190,13 @@ class LiveGateway:
             raise StoredSignalNotFoundError
         if SignalKey.of(signal) != key:
             raise LiveInputsUnavailableError("stored_signal_binding")
+        # Refuse a market outside the configured live markets before any exchange read.
+        instrument = await self._store.get_instrument(signal.instrument_id)
+        if (
+            instrument is None
+            or f"{instrument.base_asset}-{instrument.quote_asset}" not in self._markets
+        ):
+            return LiveCreationResult(proposal=None, reasons=("market_not_enabled",), created=False)
         data, portfolio = await self._risk_input(signal)
         market = _market(data)
         market_terms = await self._terms(market)
@@ -226,6 +237,8 @@ class LiveGateway:
             raise LiveProposalStateError("proposal_not_pending")
         if not self.now() < proposal.expires_at:
             raise LiveProposalStateError("proposal_expired")
+        if proposal.terms.market not in self._markets:
+            raise LiveProposalStateError("market_not_enabled")
         signal = await self._store.get_signal(proposal.signal_key)
         if signal is None:
             raise StoredSignalNotFoundError
@@ -263,6 +276,9 @@ class LiveGateway:
         submission = await self._execution.submit_entry(
             approval, spec, data, proposal_id=proposal.id
         )
+        if self._on_submission is not None:
+            # Let the worker confirm the outcome through Get order without waiting a poll.
+            self._on_submission()
         return LiveApprovalResult(proposal=await self.get(proposal_id), submission=submission)
 
     async def cancel(self, proposal_id: UUID) -> LiveProposal:

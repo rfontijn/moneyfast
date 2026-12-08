@@ -84,6 +84,20 @@ class LiveRepository:
         )
         return list(result)
 
+    async def unprotected_entry_ids(self) -> list[UUID]:
+        """Entries with a positive, not closed position and no protective stop ever."""
+        any_stop = exists().where(LiveOrderRecord.entry_id == LivePositionRecord.entry_id)
+        rows = await self.session.scalars(
+            select(LivePositionRecord.entry_id)
+            .where(
+                LivePositionRecord.net_base > 0,
+                LivePositionRecord.status != PositionStatus.CLOSED.value,
+                ~any_stop,
+            )
+            .order_by(LivePositionRecord.entry_id)
+        )
+        return list(rows)
+
     async def stop_exists(self, entry_id: UUID) -> bool:
         found = await self.session.scalar(
             select(LiveOrderRecord.id).filter_by(entry_id=entry_id).limit(1)

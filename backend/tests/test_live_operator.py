@@ -287,12 +287,21 @@ class FakeOperatorLedger:
 
 
 @dataclass
+class Notifications:
+    count: int = 0
+
+    def append_one(self) -> None:
+        self.count += 1
+
+
+@dataclass
 class Harness:
     gateway: LiveGateway
     ledger: Any
     execution: Any
     store: MagicMock
     terms: MagicMock
+    notified: Notifications
     now: datetime = T0
 
 
@@ -319,6 +328,7 @@ def harness(*, closed: bool = False, ledger: Any = None, execution: Any = None) 
         )
     if ledger is None:
         ledger = FakeOperatorLedger()
+    notified = Notifications()
     gateway = LiveGateway(
         ledger=ledger,
         execution=execution,
@@ -331,10 +341,19 @@ def harness(*, closed: bool = False, ledger: Any = None, execution: Any = None) 
         approved_by="operator",
         operator_id=OPERATOR_ID,
         source="bitvavo",
+        markets=("BTC-EUR",),
         timeout_seconds=1,
         clock=lambda: state.now,
+        on_submission=notified.append_one,
     )
-    state = Harness(gateway=gateway, ledger=ledger, execution=execution, store=store, terms=terms)
+    state = Harness(
+        gateway=gateway,
+        ledger=ledger,
+        execution=execution,
+        store=store,
+        terms=terms,
+        notified=notified,
+    )
     return state
 
 
@@ -453,6 +472,39 @@ async def test_approval_is_bound_to_the_proposal_and_a_fresh_assessment() -> Non
 
 
 @pytest.mark.asyncio
+async def test_markets_outside_the_live_list_are_refused_before_any_exchange_read() -> None:
+    h = harness()
+    other = make_market(base_asset="ETH").instrument
+    h.store.get_instrument.return_value = other
+    result = await h.gateway.create(PROPOSAL_ID, KEY)
+    assert (result.proposal, result.reasons) == (None, ("market_not_enabled",))
+    h.terms.market_terms.assert_not_awaited()
+    assert h.ledger.calls == []
+
+    h = harness()
+    await h.gateway.create(PROPOSAL_ID, KEY)
+    h.gateway._markets = frozenset({"ETH-EUR"})
+    with pytest.raises(LiveProposalStateError, match="market_not_enabled"):
+        await h.gateway.approve(PROPOSAL_ID)
+    h.execution.submit_entry.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_every_submission_notifies_the_worker_once() -> None:
+    h = harness()
+    await h.gateway.create(PROPOSAL_ID, KEY)
+    assert h.notified.count == 0
+    await h.gateway.approve(PROPOSAL_ID)
+    assert h.notified.count == 1
+
+    h = harness(closed=True)
+    await h.gateway.create(PROPOSAL_ID, KEY)
+    with pytest.raises(LiveSubmissionClosedError):
+        await h.gateway.approve(PROPOSAL_ID)
+    assert h.notified.count == 0
+
+
+@pytest.mark.asyncio
 async def test_closed_gate_refuses_approval_before_any_read() -> None:
     h = harness(closed=True)
     await h.gateway.create(PROPOSAL_ID, KEY)
@@ -524,6 +576,7 @@ def live_settings(settings: Settings, **changes: Any) -> Settings:
             "live_trading_operator_id": OPERATOR_ID,
             "live_trading_risk_limits": make_limits(),
             "live_trading_timeout_seconds": 1,
+            "live_trading_markets": ("BTC-EUR",),
             "live_bitvavo_api_key": SecretStr("c" * 64),
             "live_bitvavo_api_secret": SecretStr("d" * 64),
         }
@@ -566,7 +619,7 @@ async def test_default_off_has_no_live_routes_or_providers(
     database.dispose = AsyncMock()
     monkeypatch.setattr("app.application.Database", MagicMock(return_value=database))
     monkeypatch.setattr("app.application.configure_logging", MagicMock())
-    monkeypatch.setattr("app.live_trading.runtime.create_live_gateway", factory)
+    monkeypatch.setattr("app.live_trading.runtime.create_live_runtime", factory)
     assert settings.live_trading_api_enabled is False
     app = create_app(settings)
     async with app.router.lifespan_context(app):
@@ -772,10 +825,12 @@ async def test_unexpected_failures_are_not_disclosed(
         "live_trading_timeout_seconds",
         "live_bitvavo_api_key",
         "live_bitvavo_api_secret",
+        "live_trading_markets",
     ],
 )
 def test_enabled_live_api_requires_complete_config(settings: Settings, field_name: str) -> None:
-    values = live_settings(settings).model_dump() | {field_name: None}
+    empty: object = () if field_name == "live_trading_markets" else None
+    values = live_settings(settings).model_dump() | {field_name: empty}
     with pytest.raises(ValidationError):
         Settings.model_validate(values)
 
@@ -791,6 +846,8 @@ def test_enabled_live_api_requires_complete_config(settings: Settings, field_nam
         {"live_trading_operator_id": 0},
         {"live_trading_operator_id": 2**63},
         {"live_trading_operator_name": "bad name"},
+        {"live_trading_markets": ("BTC-USDC",)},
+        {"live_trading_markets": tuple(f"C{i}-EUR" for i in range(11))},
     ],
 )
 def test_live_credentials_are_distinct_and_valid(

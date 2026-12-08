@@ -70,10 +70,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             from app.paper_trading.runtime import create_paper_gateway
 
             app.state.paper_gateway = create_paper_gateway(settings, database.session_factory)
+        live_runtime = None
         if settings.live_trading_api_enabled:
-            from app.live_trading.runtime import create_live_gateway
+            from app.live_trading.runtime import create_live_runtime
 
-            app.state.live_gateway = create_live_gateway(settings, database.session_factory)
+            live_runtime = create_live_runtime(settings, database.session_factory)
+            app.state.live_gateway = live_runtime.gateway
         market_data = create_market_data_service(settings, database.session_factory)
         app.state.market_data = market_data
         scanner = create_scanner(settings, database.session_factory, market_data)
@@ -127,6 +129,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if backfill_manager is not None:
                 await backfill_manager.startup()
             await runtime_controller.initialize()
+            if live_runtime is not None:
+                # Recovery runs before the first request is served (B-08).
+                await live_runtime.start()
             yield
         finally:
             if backtest_manager is not None:
@@ -144,8 +149,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             del app.state.market_data
             if settings.paper_trading_api_enabled:
                 del app.state.paper_gateway
-            if settings.live_trading_api_enabled:
-                await app.state.live_gateway.aclose()
+            if live_runtime is not None:
+                await live_runtime.stop()
                 del app.state.live_gateway
             await database.dispose()
             del app.state.database

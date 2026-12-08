@@ -517,6 +517,15 @@ class LiveTradingLedger:
             row = await session.get(LivePolicyRecord, 1)
             return None if row is None else LiveAllocationPolicy(cap_quote=row.cap_quote)
 
+    async def entries_needing_protection(self) -> list[UUID]:
+        """Read only: entries with an open position that never had a protective stop.
+
+        Includes positions under review, such as the missing-stop protection incident itself.
+        Whether a stop may be placed now is decided by the execution service (B-14).
+        """
+        async with self._sessions() as session:
+            return await LiveRepository(session).unprotected_entry_ids()
+
     async def protection_view(self, entry_id: UUID) -> ProtectionView | None:
         """Read only: what is needed to decide on the single protective stop of an entry."""
         async with self._sessions() as session:
